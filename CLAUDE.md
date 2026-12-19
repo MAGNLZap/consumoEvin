@@ -45,8 +45,9 @@ Cambiar el modelo = editar `paquetes.toml` → regenerar → el usuario aplica e
 | `fallidos.py` | Lee `logs/procesos_*.jsonl` y lista las consultas con fault 13/14 persistente que la cascada omite unos días |
 | `proceso.py` | Orquestación + cascada + freno de emergencia + eventos JSONL |
 | `espejo.py` | Réplicas: sync por diferencia de conjuntos (clave, version) con COPY; huella para verificar |
+| `explorar.py` | Sin BD: prueba códigos candidatos de un paquete de un parámetro (8145), distingue "no existe" de falla, acumula en `logs/exploracion_<paq>.jsonl` + `.csv` |
 | `diccionario.py` | Diccionario Markdown/HTML con diagrama |
-| `cli.py` | Comandos: `conexiones paquetes ddl diccionario probar consultar replicar verificar estado` |
+| `cli.py` | Comandos: `conexiones paquetes ddl diccionario probar explorar consultar replicar verificar estado` |
 
 ## Comandos
 

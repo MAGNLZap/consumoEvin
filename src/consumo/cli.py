@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime
 
 from consumo import __version__, diccionario, fallidos
+from consumo import explorar as expl
 from consumo import espejo as esp
 from consumo import repositorio as repo
 from consumo.config import RAIZ, Config, ErrorConfig, Paquete, cargar_config
@@ -163,6 +164,117 @@ def cmd_probar(cfg: Config, c: Consola, a) -> int:
         for f in filas[: a.filas]:
             c.tenue(json.dumps(f.datos, ensure_ascii=False), 2)
     return OK
+
+
+def _fecha(texto: str) -> datetime:
+    try:
+        return datetime.strptime(texto, "%Y-%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"fecha inválida '{texto}' (formato AAAA-MM-DD)") from None
+
+
+def _mostrar_resumen(c: Consola, ruta, r: dict) -> None:
+    c.titulo(f"Acumulado en {ruta}")
+    if ruta.exists():
+        csv = ruta.with_suffix(".csv")
+        try:
+            expl.exportar_csv(expl.leer(ruta), csv)
+            c.tenue(f"Tabla para Excel (una fila por código): {csv}", 1)
+        except PermissionError:
+            c.aviso(f"No se pudo actualizar {csv.name}: ciérralo en Excel y vuelve a ejecutar con --resumen.", 1)
+    c.info(f"{r['codigos']} códigos distintos en {r['consultas']} consultas · "
+           + " · ".join(f"{k.lower()}: {v}" for k, v in sorted(r["conteo"].items())), 1)
+    if r["comparables"]:
+        c.info(f"Hipótesis de formato: la fecha de ocurrencia coincide con la fecha del código en "
+               f"{r['coinciden']} de {r['comparables']} evento(s) encontrados por fecha.", 1)
+    if not r["encontrados"]:
+        c.tenue("Ningún evento encontrado todavía.", 1)
+        return
+    c.info(f"Eventos encontrados ({len(r['encontrados'])}):", 1)
+    for e in r["encontrados"]:
+        d = e.get("datos", {})
+        lugar = " / ".join(x for x in (d.get("provincia"), d.get("canton")) if x)
+        c.ok(f"{e['codigo']:<14} id {d.get('idEvento', ''):<5} {(d.get('fechaOcurrencia') or '')[:10]}  "
+             f"{d.get('tipoEvento', '')} · {d.get('estadoEvento', '')} · {lugar} · núcleos {d.get('totalNucleos', '')} · "
+             f"{(d.get('descripcion') or '')[:70]}", 2)
+
+
+def cmd_explorar(cfg: Config, c: Consola, a) -> int:
+    """Prueba códigos candidatos de un paquete (sin BD) y acumula las respuestas en logs/exploracion_<paq>.jsonl."""
+    paq = cfg.paquete(a.paquete)
+    if len(paq.parametros) != 1:
+        raise ErrorConfig(f"explorar solo sirve para paquetes de un parámetro; {paq.codigo} tiene "
+                          f"{len(paq.parametros)} ({', '.join(paq.parametros)}).")
+    parametro = paq.parametros[0]
+    ruta = expl.ruta_archivo(cfg.dir_logs, paq.codigo)
+    if a.resumen:
+        _mostrar_resumen(c, ruta, expl.resumen(expl.leer(ruta)))
+        return OK
+
+    candidatos = [expl.Candidato(x.strip()) for x in a.codigos or [] if x.strip()]
+    hoy = datetime.now().date()
+    if a.anio or a.desde or a.hasta:
+        if a.anio:
+            desde, hasta = expl.rango_anio(a.anio, hoy)
+            desde = max(desde, a.desde.date()) if a.desde else desde
+            hasta = min(hasta, a.hasta.date()) if a.hasta else hasta
+        else:
+            if not (a.desde and a.hasta):
+                raise ErrorConfig("Indicar --desde y --hasta juntos (o --anio).")
+            desde, hasta = a.desde.date(), min(a.hasta.date(), hoy)
+        try:
+            candidatos += expl.candidatos_por_fechas(desde, hasta, a.formato)
+        except ValueError as e:
+            raise ErrorConfig(str(e)) from e
+    if not candidatos:
+        raise ErrorConfig("No hay códigos que probar: usar --anio, --desde/--hasta o --codigos.\n"
+                          f"Ejemplo: consumo explorar {paq.codigo} --desde 2026-01-01 --hasta 2026-01-31")
+    if a.max < 1:
+        raise ErrorConfig("--max debe ser 1 o más.")
+
+    pendientes = [x for x in candidatos if x.codigo not in expl.ya_resueltos(expl.leer(ruta))]
+    c.titulo(f"Exploración {paq.codigo} {paq.nombre} · {len(candidatos)} candidato(s) · sin BD")
+    c.info(f"Ya resueltos en {ruta.name}: {len(candidatos) - len(pendientes)} · por consultar: {len(pendientes)} · "
+           f"tope de esta ejecución: {a.max}", 1)
+    if a.desde or a.anio:
+        c.tenue(f"Formato de código desde fecha: {a.formato}  (ej. {datetime(2023, 3, 18).strftime(a.formato)})", 1)
+    if not pendientes:
+        c.ok("Nada nuevo que consultar.", 1)
+        _mostrar_resumen(c, ruta, expl.resumen(expl.leer(ruta)))
+        return OK
+    t = _transporte(cfg, c)
+
+    def al_resultado(reg: dict) -> None:
+        cod, res, ms = reg["codigo"], reg["resultado"], reg.get("duracion_ms") or 0
+        if res == expl.EXISTE:
+            d = reg["datos"]
+            c.ok(f"{cod}  EXISTE  {(d.get('fechaOcurrencia') or '')[:10]} · {d.get('tipoEvento', '')} · "
+                 f"{(d.get('descripcion') or '')[:60]}", 1)
+        elif res == expl.NO_EXISTE:
+            c.tenue(f"{cod}  no existe  ({ms / 1000:.1f}s)", 1)
+        elif res == expl.SIN_FILAS:
+            c.aviso(f"{cod}  respondió sin filas", 1)
+        else:
+            c.error(f"{cod}  {res}: {reg.get('error_tipo')} {reg.get('fault_code') or ''} {reg.get('mensaje', '')[:120]}", 1)
+
+    t0 = time.perf_counter()
+    try:
+        r = expl.explorar(t, paq.codigo, parametro, candidatos, ruta, maximo=a.max,
+                          errores_seguidos=a.errores_seguidos, al_resultado=al_resultado,
+                          al_error_xml=lambda cod, xml: c.guardar_xml_error(f"{paq.codigo}_{cod}", xml))
+    except KeyboardInterrupt:
+        c.aviso("Interrumpido. Lo consultado ya quedó anotado; al relanzar se continúa donde quedó.")
+        return FALLIDA
+    dur = time.perf_counter() - t0
+    c.titulo(f"Fin de la exploración: {r.consultados} consulta(s) en {dur:.0f}s")
+    c.info(" · ".join(f"{k.lower()}: {v}" for k, v in sorted(r.por_resultado.items())) or "sin consultas", 1)
+    if r.parada:
+        c.error(f"FRENO: {r.parada}", 1)
+        c.info("Qué hacer: revisar el mensaje; si es una caída de la fuente, relanzar más tarde (continúa donde quedó).", 2)
+    if r.pendientes:
+        c.aviso(f"Quedan {r.pendientes} código(s) sin consultar: relanzar el mismo comando para seguir.", 1)
+    _mostrar_resumen(c, ruta, expl.resumen(expl.leer(ruta)))
+    return FALLIDA if r.parada and r.por_resultado.get(expl.PARADA) else (CON_ERRORES if r.parada else OK)
 
 
 def cmd_consultar(cfg: Config, c: Consola, a) -> int:
@@ -366,6 +478,21 @@ def construir_parser() -> argparse.ArgumentParser:
             s.add_argument("--incluir-fallidos", action="store_true",
                            help="consultar también lo que falla siempre (fault 13/14); por defecto se omite unos días")
 
+    s = sub.add_parser("explorar", help="SIN BD: prueba códigos candidatos (fechas o lista) y acumula las "
+                                        "respuestas en logs/exploracion_<paquete>.jsonl")
+    s.add_argument("paquete", type=int, help="código de paquete de un solo parámetro (ej. 8145)")
+    s.add_argument("--anio", type=int, help="todas las fechas del año, sin pasar de hoy")
+    s.add_argument("--desde", type=_fecha, help="primera fecha AAAA-MM-DD")
+    s.add_argument("--hasta", type=_fecha, help="última fecha AAAA-MM-DD (no pasa de hoy)")
+    s.add_argument("--formato", default=expl.FORMATO_DEFECTO,
+                   help="cómo se arma el código desde la fecha (strftime; def. %%Y-%%d%%m → 2023-1803)")
+    s.add_argument("--codigos", nargs="+", metavar="CODIGO", help="códigos exactos a probar")
+    s.add_argument("--max", type=int, default=expl.MAX_DEFECTO,
+                   help=f"máximo de consultas en esta ejecución (def. {expl.MAX_DEFECTO}); relanzar continúa")
+    s.add_argument("--errores-seguidos", type=int, default=expl.ERRORES_SEGUIDOS_DEFECTO,
+                   help=f"fallas reales seguidas que detienen (def. {expl.ERRORES_SEGUIDOS_DEFECTO}); 'no existe' no cuenta")
+    s.add_argument("--resumen", action="store_true", help="solo mostrar lo acumulado, sin consultar")
+
     s = sub.add_parser("replicar", help="sincroniza réplicas manualmente (reintento; también repara huecos)")
     s.add_argument("--destino", help="solo esta réplica (por defecto todas)")
 
@@ -375,7 +502,7 @@ def construir_parser() -> argparse.ArgumentParser:
     return ap
 
 
-COMANDOS = {"paquetes": cmd_paquetes, "ddl": cmd_ddl, "diccionario": cmd_diccionario,"probar": cmd_probar, "consultar": cmd_consultar,
+COMANDOS = {"paquetes": cmd_paquetes, "ddl": cmd_ddl, "diccionario": cmd_diccionario,"probar": cmd_probar, "explorar": cmd_explorar, "consultar": cmd_consultar,
             "replicar": cmd_espejo, "conexiones": cmd_conexiones, "verificar": cmd_verificar, "estado": cmd_estado}
 
 

@@ -47,6 +47,23 @@ Hace **una** consulta a DINARDAP y muestra la estructura de la respuesta y un pe
 
 - `--filas 0`: no imprime filas de ejemplo.
 
+### 2b. Buscar códigos de evento (8145) sin guardar nada en la base
+
+No hay un servicio que liste los eventos: el 8145 solo responde a un código exacto. `explorar` prueba códigos candidatos, una consulta a la vez, con el mismo ritmo seguro del proceso, y **anota cada respuesta**. No toca ninguna base.
+
+```powershell
+.\.venv\Scripts\consumo explorar 8145 --desde 2026-01-01 --hasta 2026-01-31        # un mes (31 consultas)
+.\.venv\Scripts\consumo explorar 8145 --anio 2026 --max 100                        # el año, de 100 en 100
+.\.venv\Scripts\consumo explorar 8145 --codigos 2026-0102-1 2026-0102-2            # códigos exactos
+.\.venv\Scripts\consumo explorar 8145 --resumen                                    # ver lo acumulado, sin consultar
+```
+
+- **Formato del código**: por defecto `AAAA-DDMM` (hipótesis: `2023-1803` ocurrió el 18-03-2023). Para probar otro: `--formato "%Y-%m%d"`.
+- **Reanudable**: lo que ya respondió *existe* o *no existe* no se vuelve a consultar. Si se corta (Ctrl+C, `--max`, freno), relanzar el mismo comando sigue donde quedó.
+- **Tope**: `--max` consultas por ejecución (def. 50).
+- **Freno**: se detiene de inmediato con fault 13 (fuente inactiva) o credenciales rechazadas, y tras 3 fallas reales seguidas (`--errores-seguidos`). Un *no existe* no es falla.
+- **Resultados**: `logs/exploracion_8145.jsonl` (todo, acumulativo, para análisis) y `logs/exploracion_8145.csv` (una fila por código, para abrir en Excel; se regenera en cada ejecución). El 8145 no trae datos personales.
+
 ## 3. Cargar datos (el comando principal)
 
 ```powershell
@@ -132,6 +149,7 @@ Volver a correr siempre es seguro: lo que no cambió no se duplica.
 | `logs/consumo_AAAAMMDD.log` | Lo mismo que se ve en pantalla |
 | `logs/procesos_AAAAMM.jsonl` | Una línea por consulta: resultado, tiempos y errores (sirve para auditoría) |
 | `logs/errores/*.xml` | La respuesta cruda de cada error, para reportar a DINARDAP |
+| `logs/exploracion_<paquete>.jsonl` / `.csv` | Lo probado con `explorar`: una línea por consulta (JSONL) y una fila por código (CSV para Excel) |
 
 Contienen datos de las consultas: no se comparten.
 

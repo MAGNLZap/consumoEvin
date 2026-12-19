@@ -44,6 +44,7 @@ El esquema por defecto es `public`. Si una base usa otro, se indica en su cadena
 consumo conexiones                          # prueba data lake y réplicas del .env: conexión, tablas, permisos (solo lectura)
 consumo paquetes                            # catálogo, tablas y cascadas
 consumo probar 8143 4925                    # SIN BD: estructura y perfil de campos; guarda el XML en muestras/
+consumo explorar 8145 --desde 2026-01-01 --hasta 2026-01-31   # SIN BD: busca códigos de evento; logs/exploracion_8145.jsonl/.csv
 consumo consultar 8145 2023-1803            # evento (8145) → núcleos (8144) → miembros de cada núcleo (8143) → réplicas
 consumo consultar 8145 2023-1803 --sin-replica --limite-cascada 20
 consumo estado                              # filas, claves y versiones por tabla

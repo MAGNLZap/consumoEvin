@@ -177,11 +177,15 @@ def _mostrar_resumen(c: Consola, ruta, r: dict) -> None:
     c.titulo(f"Acumulado en {ruta}")
     if ruta.exists():
         csv = ruta.with_suffix(".csv")
-        try:
-            expl.exportar_csv(expl.leer(ruta), csv)
-            c.tenue(f"Tabla para Excel (una fila por código): {csv}", 1)
-        except PermissionError:
-            c.aviso(f"No se pudo actualizar {csv.name}: ciérralo en Excel y vuelve a ejecutar con --resumen.", 1)
+        regs = expl.leer(ruta)
+        for archivo, exportar, texto in (
+                (csv, expl.exportar_csv, "Tabla para Excel (una fila por código)"),
+                (expl.ruta_eventos(ruta), expl.exportar_eventos_csv, "Solo eventos encontrados, todos sus campos")):
+            try:
+                n = exportar(regs, archivo)
+                c.tenue(f"{texto}: {archivo} ({n} filas)", 1)
+            except PermissionError:
+                c.aviso(f"No se pudo actualizar {archivo.name}: ciérralo en Excel y vuelve a ejecutar con --resumen.", 1)
     c.info(f"{r['codigos']} códigos distintos en {r['consultas']} consultas · "
            + " · ".join(f"{k.lower()}: {v}" for k, v in sorted(r["conteo"].items())), 1)
     if r["comparables"]:
@@ -229,6 +233,16 @@ def cmd_explorar(cfg: Config, c: Consola, a) -> int:
                           f"{len(paq.parametros)} ({', '.join(paq.parametros)}).")
     parametro = paq.parametros[0]
     ruta = expl.ruta_archivo(cfg.dir_logs, paq.codigo)
+    if a.eventos:
+        destino = expl.ruta_eventos(ruta)
+        try:
+            n = expl.exportar_eventos_csv(expl.leer(ruta), destino)
+        except PermissionError:
+            raise ErrorConfig(f"No se pudo escribir {destino}: ciérralo en Excel y vuelve a ejecutar.") from None
+        c.ok(f"{n} evento(s) encontrados en todas las pruebas → {destino}", 0)
+        c.tenue("Una fila por evento con todos los campos de la fuente (separador ';', abre directo en Excel). "
+                "El 8145 no trae datos personales.", 1)
+        return OK
     if a.resumen:
         _mostrar_resumen(c, ruta, expl.resumen(expl.leer(ruta)))
         return OK
@@ -524,6 +538,9 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--errores-seguidos", type=int, default=expl.ERRORES_SEGUIDOS_DEFECTO,
                    help=f"fallas reales seguidas que detienen (def. {expl.ERRORES_SEGUIDOS_DEFECTO}); 'no existe' no cuenta")
     s.add_argument("--resumen", action="store_true", help="solo mostrar lo acumulado, sin consultar")
+    s.add_argument("--eventos", action="store_true",
+                   help="sin consultar: genera logs/exploracion_<paq>_eventos.csv con solo los eventos encontrados "
+                        "y todos sus campos")
 
     s = sub.add_parser("replicar", help="sincroniza réplicas manualmente (reintento; también repara huecos)")
     s.add_argument("--destino", help="solo esta réplica (por defecto todas)")

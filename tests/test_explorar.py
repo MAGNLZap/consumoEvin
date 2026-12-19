@@ -173,6 +173,18 @@ def test_analisis_por_anio_ritmo_orden_y_tramos():
     assert a["en_orden"] == 2 and a["pares"] == 2
 
 
+def test_csv_de_eventos_solo_existentes_con_todos_los_campos(tmp_path):
+    regs = [_ev("2024-0841", "2024-02-08", "522"), {"codigo": "2024-0842", "resultado": "NO_EXISTE"},
+            _ev("2023-1803", "2023-03-18", "102"), {"codigo": "2024-0900", "resultado": "ERROR"}]
+    regs[0]["datos"]["campoNuevo"] = "x"
+    ruta = tmp_path / "e.csv"
+    assert ex.exportar_eventos_csv(regs, ruta) == 2
+    lineas = ruta.read_text(encoding="utf-8-sig").splitlines()
+    cab = lineas[0].split(";")
+    assert cab[:4] == ["anio", "numero", "codigo_consultado", "consultado_el"] and "campoNuevo" in cab
+    assert [x.split(";")[2] for x in lineas[1:]] == ["2023-1803", "2024-0841"]   # ordenado por año y número
+
+
 def test_resumen_toma_el_resultado_definitivo(tmp_path):
     regs = [{"codigo": "A", "resultado": "ERROR"}, {"codigo": "A", "resultado": "NO_EXISTE"},
             {"codigo": "B", "resultado": "NO_EXISTE"}, {"codigo": "B", "resultado": "ERROR"}]

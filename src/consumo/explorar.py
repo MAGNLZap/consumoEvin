@@ -265,6 +265,33 @@ def exportar_csv(registros: list[dict], ruta: Path) -> int:
     return len(filas)
 
 
+def ruta_eventos(ruta_jsonl: Path) -> Path:
+    return ruta_jsonl.with_name(ruta_jsonl.stem + "_eventos.csv")
+
+
+def exportar_eventos_csv(registros: list[dict], ruta: Path) -> int:
+    """Solo los eventos encontrados (de todas las pruebas), con todos los campos que entregó la fuente.
+
+    Una fila por evento, ordenada por año y número de código. Las columnas de la fuente van en el orden en que
+    llegaron (unión de todos los eventos, por si alguno trae campos distintos). Para compartir y analizar aparte."""
+    import csv
+    eventos = sorted((r for r in ultimo_por_codigo(registros).values() if r["resultado"] == EXISTE),
+                     key=lambda r: (numero(r["codigo"]) or (9999, 0), r["codigo"]))
+    campos: list[str] = []
+    for r in eventos:
+        campos += [k for k in (r.get("datos") or {}) if k not in campos]
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    with ruta.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["anio", "numero", "codigo_consultado", "consultado_el", *campos])
+        for r in eventos:
+            an = numero(r["codigo"])
+            d = r.get("datos") or {}
+            w.writerow([an[0] if an else "", an[1] if an else "", r["codigo"], r.get("ts", ""),
+                        *[d.get(k) if d.get(k) is not None else "" for k in campos]])
+    return len(eventos)
+
+
 def resumen(registros: list[dict]) -> dict:
     """Vista de todo lo acumulado: último resultado por código, eventos encontrados y chequeo de la hipótesis."""
     ultimo = ultimo_por_codigo(registros)

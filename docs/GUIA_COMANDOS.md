@@ -58,13 +58,14 @@ No hay un servicio que liste los eventos: el 8145 solo responde a un código exa
 .\.venv\Scripts\consumo explorar 8145 --serie 2026-{:04d} 2500 5000 --paso 10      # muestreo: 1 de cada 10 números
 .\.venv\Scripts\consumo explorar 8145 --codigos 2026-0102-1 2026-0102-2            # códigos exactos
 .\.venv\Scripts\consumo explorar 8145 --resumen                                    # ver lo acumulado, sin consultar
+.\.venv\Scripts\consumo explorar 8145 --eventos                                    # CSV solo con los eventos hallados
 ```
 
 - **Formato del código**: lo observado (2023) es `AAAA-NNNN`, un **correlativo anual que crece con la fecha** (2023-1401 ocurrió el 15-03, 2023-2709 el 24-04); `2023-1803` ↔ 18-03 fue casualidad. Por eso conviene `--serie` (y `--paso` para muestrear). `--anio/--desde/--hasta` arman códigos con forma de fecha (`--formato`, def. `%Y-%d%m`).
 - **Reanudable**: lo que ya respondió *existe* o *no existe* no se vuelve a consultar. Si se corta (Ctrl+C, `--max`, freno), relanzar el mismo comando sigue donde quedó.
 - **Tope**: `--max` consultas por ejecución (def. 50).
 - **Freno**: se detiene de inmediato con fault 13 (fuente inactiva) o credenciales rechazadas, y tras 3 fallas reales seguidas (`--errores-seguidos`). Un *no existe* no es falla.
-- **Resultados**: `logs/exploracion_8145.jsonl` (todo, acumulativo, para análisis) y `logs/exploracion_8145.csv` (una fila por código, para abrir en Excel; se regenera en cada ejecución). El 8145 no trae datos personales.
+- **Resultados**: `logs/exploracion_8145.jsonl` (todo, acumulativo, para análisis), `logs/exploracion_8145.csv` (una fila por código probado) y `logs/exploracion_8145_eventos.csv` (**solo los eventos encontrados en todas las pruebas, con todos sus campos**, ordenados por año y número; para compartir). Los CSV se regeneran desde el JSONL en cada ejecución o con `--eventos`. El 8145 no trae datos personales.
 
 ## 3. Cargar datos (el comando principal)
 

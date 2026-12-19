@@ -1,0 +1,156 @@
+# Catálogo de paquetes DINARDAP (APP-25156) = ÚNICA fuente del modelo de datos.
+# De aquí salen: las tablas, sus columnas, los tipos, los comentarios (COMMENT ON) y la cascada.
+# Regenerar DDL y diccionario tras cualquier cambio:  python scripts/generar_docs.py
+# Dominio: Evaluación Inicial de Necesidades (EVIN); información de la Secretaría Nacional de
+# Gestión de Riesgos (SNGR), de ahí el prefijo sngr de las tablas.
+#
+# tabla     : sngrNN_<entidad>  (NN = orden en que se incorporó el paquete)
+# clave     : parámetro de entrada -> columna que identifica la consulta (y versiona)
+# columnas  : [campo DINARDAP, columna, tipo, comentario]
+#             campo "param:<nombre>" = el valor sale del parámetro de entrada, no de la respuesta
+# tipos     : text | integer | bigint | numeric | boolean | date | timestamp | timestamptz
+# cascada   : al consultar este paquete se consultan los hijos. Entrada normal: 8145 (evento)
+#             -> 8144 (núcleos del evento) -> 8143 (miembros de cada núcleo).
+#             desde_parametro = valor de un parámetro de entrada del padre
+#             desde_campo     = valores distintos de un campo de las filas del padre
+
+# =============================================================================
+[paquete.8144]
+nombre = "MTDH_SGR_EVENT_NUCLEOS_FAMILIARES"
+parametros = ["codigoEvento"]
+tabla = "sngr01_nucleo_familiar"
+descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): núcleos familiares registrados en un evento adverso. Fuente: DINARDAP paquete 8144, consultado por código de evento. 1 fila = 1 núcleo familiar con su edificación, informante y jefe de familia. Histórico append-only: la versión vigente de un evento es la de mayor version."
+clave = { codigoEvento = "codigo_evento" }
+columnas = [
+  ["param:codigoEvento", "codigo_evento", "text", "Código del evento consultado (parámetro de entrada; no viene en la respuesta). Ej: 2023-1803."],
+  ["nucleoFamiliarId", "nucleo_familiar_id", "bigint", "Id del núcleo familiar en la fuente. Único dentro del evento. Se usa para consultar sus miembros (paquete 8143)."],
+  ["damnificado", "damnificado", "boolean", "Indica si el núcleo es damnificado."],
+  ["provinciaId", "provincia_id", "integer", "Id de la provincia."],
+  ["provincia", "provincia", "text", "Nombre de la provincia."],
+  ["cantonId", "canton_id", "integer", "Id del cantón."],
+  ["canton", "canton", "text", "Nombre del cantón."],
+  ["parroquiaId", "parroquia_id", "integer", "Id de la parroquia. Puede venir vacío."],
+  ["parroquia", "parroquia", "text", "Nombre de la parroquia. Puede venir vacío."],
+  ["edificacionId", "edificacion_id", "bigint", "Id de la edificación. Una edificación puede albergar varios núcleos."],
+  ["tipoEdificacionId", "tipo_edificacion_id", "integer", "Id del tipo de edificación."],
+  ["tipoEdificacion", "tipo_edificacion", "text", "Tipo de edificación: Casa/Villa, Departamento, Mediagua, Covacha, Choza, Rancho, Cuarto en inquilinato, Otro tipo."],
+  ["tipoEdificacionOtro", "tipo_edificacion_otro", "text", "Texto libre cuando el tipo de edificación es Otro."],
+  ["edificacionNivelDanioId", "edificacion_nivel_danio_id", "integer", "Id del nivel de daño de la edificación."],
+  ["edificacionNivelDanio", "edificacion_nivel_danio", "text", "Nivel de daño: Afectada, Destruida, Sin afectación, No habitable, Pendiente de verificación, Zona de impacto/riesgo."],
+  ["edificacionSector", "edificacion_sector", "text", "Sector o comunidad de la edificación (texto libre)."],
+  ["edificacionManzana", "edificacion_manzana", "text", "Manzana (texto libre; valores como NN, NA, No aplica)."],
+  ["edificacionNumVivienda", "edificacion_num_vivienda", "text", "Número de vivienda (texto libre)."],
+  ["edificacionDireccion", "edificacion_direccion", "text", "Dirección de la edificación (texto libre)."],
+  ["edificacionCoordLatitud", "edificacion_coord_latitud", "numeric", "Latitud (grados decimales, WGS84 supuesto)."],
+  ["edificacionCoordLongitud", "edificacion_coord_longitud", "numeric", "Longitud (grados decimales, WGS84 supuesto)."],
+  ["edificacionCoordAltitud", "edificacion_coord_altitud", "numeric", "Altitud (metros)."],
+  ["edificacionCantidadNucleos", "edificacion_cantidad_nucleos", "integer", "Cantidad de núcleos declarada en la edificación (dato de campo; no siempre coincide con los núcleos devueltos)."],
+  ["ocupacionEdificacionId", "ocupacion_edificacion_id", "integer", "Id de ocupación de la edificación (la fuente no envía descripción)."],
+  ["edificacionTipoTenenciaId", "edificacion_tipo_tenencia_id", "integer", "Id del tipo de tenencia de la edificación (sin descripción en la fuente)."],
+  ["actividadEconomicaId", "actividad_economica_id", "integer", "Id de la actividad económica del núcleo (sin descripción en la fuente)."],
+  ["tipoMedioVidaId", "tipo_medio_vida_id", "integer", "Id del tipo de medio de vida (sin descripción en la fuente)."],
+  ["nivelDanioMediosVidaId", "nivel_danio_medios_vida_id", "integer", "Id del nivel de daño a los medios de vida (sin descripción; casi siempre vacío)."],
+  ["escalaIngresoMensualId", "escala_ingreso_mensual_id", "integer", "Id de la escala de ingreso mensual (sin descripción en la fuente)."],
+  ["nivelDanioElectrodomesticos", "nivel_danio_electrodomesticos", "text", "Daño a electrodomésticos: Sin afectación, Afectación parcial, Pérdida total."],
+  ["nivelDanioDormitorios", "nivel_danio_dormitorios", "text", "Daño a dormitorios: Sin afectación, Afectación parcial, Pérdida total."],
+  ["nivelDanioBienesEducativos", "nivel_danio_bienes_educativos", "text", "Daño a bienes educativos: Sin afectación, Afectación parcial, Pérdida total."],
+  ["informanteCedula", "informante_cedula", "text", "DATO PERSONAL. Cédula de quien informó. Texto para conservar ceros a la izquierda."],
+  ["informanteParentescoId", "informante_parentesco_id", "integer", "Id del parentesco del informante con el jefe de familia."],
+  ["informanteParentesco", "informante_parentesco", "text", "Parentesco del informante: Jefe/a de familia, Cónyuge, Hijo/hija, Madre/Padre."],
+  ["informanteReferencia", "informante_referencia", "text", "DATO PERSONAL. Referencia de ubicación o contacto del informante (texto libre)."],
+  ["informanteTelefono", "informante_telefono", "text", "DATO PERSONAL. Teléfono del informante."],
+  ["jefeFamiliaCedula", "jefe_familia_cedula", "text", "DATO PERSONAL. Cédula del jefe de familia. Texto para conservar ceros a la izquierda."],
+  ["jefeFamiliaNombres", "jefe_familia_nombres", "text", "DATO PERSONAL. Nombres del jefe de familia."],
+  ["jefeFamiliaApellidos", "jefe_familia_apellidos", "text", "DATO PERSONAL. Apellidos del jefe de familia."],
+  ["jefeFamiliaTieneCarnet", "jefe_familia_tiene_carnet", "boolean", "Indica si el jefe de familia tiene carnet de discapacidad."],
+]
+
+  [[paquete.8144.cascada]]
+  paquete = 8143
+  parametro = "nucleoFamiliarId"
+  desde_campo = "nucleoFamiliarId"
+
+# =============================================================================
+[paquete.8143]
+nombre = "MTDH_SNGR_EVENT_MIEM_FAMILIARES"
+parametros = ["nucleoFamiliarId"]
+tabla = "sngr02_miembro_familiar"
+descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): miembros (personas) de un núcleo familiar registrado en un evento adverso. Fuente: DINARDAP paquete 8143, consultado por id de núcleo familiar. 1 fila = 1 persona. Histórico append-only: la versión vigente de un núcleo es la de mayor version."
+clave = { nucleoFamiliarId = "nucleo_familiar_id" }
+columnas = [
+  ["nucleoFamiliarId", "nucleo_familiar_id", "bigint", "Id del núcleo familiar consultado. Vincula con sngr01_nucleo_familiar.nucleo_familiar_id."],
+  ["miembroFamiliarId", "miembro_familiar_id", "bigint", "Id de la persona en la fuente."],
+  ["cedula", "cedula", "text", "DATO PERSONAL. Cédula de la persona. Frecuentemente vacía (menores o sin documento)."],
+  ["nombres", "nombres", "text", "DATO PERSONAL. Nombres."],
+  ["apellidos", "apellidos", "text", "DATO PERSONAL. Apellidos."],
+  ["parentescoId", "parentesco_id", "integer", "Id del parentesco con el jefe de familia."],
+  ["parentesco", "parentesco", "text", "Parentesco con el jefe de familia: Jefe/a de familia, Cónyuge, Hijo/hija, Otro pariente. Vacío con frecuencia."],
+  ["edad", "edad", "integer", "Edad en años."],
+  ["sexo", "sexo_id", "integer", "Id del sexo: 1 = Hombre, 2 = Mujer. OJO: en la fuente este valor viene en el campo llamado 'sexo'."],
+  ["sexoId", "sexo", "text", "Sexo: Hombre / Mujer. OJO: en la fuente este valor viene en el campo llamado 'sexoId' (nombres invertidos)."],
+  ["tieneCarnet", "tiene_carnet", "boolean", "Indica si tiene carnet de discapacidad."],
+  ["herido", "herido", "boolean", "Indica si resultó herido en el evento."],
+  ["fallecido", "fallecido", "boolean", "Indica si falleció en el evento."],
+  ["desaparecido", "desaparecido", "boolean", "Indica si está desaparecido."],
+  ["embarazada", "embarazada", "boolean", "Indica si está embarazada."],
+  ["enLactancia", "en_lactancia", "boolean", "Indica si está en período de lactancia."],
+  ["paisId", "pais_id", "integer", "Id del país de nacionalidad."],
+  ["pais", "pais", "text", "Nacionalidad. Ej: Ecuatoriano/a."],
+  ["conEnfermedadCatastrofica", "con_enfermedad_catastrofica", "boolean", "Indica si tiene enfermedad catastrófica."],
+  ["afectacionSalud", "afectacion_salud", "boolean", "Indica si tiene afectación de salud."],
+  ["discapacidadId", "discapacidad_id", "integer", "Id del tipo de discapacidad."],
+  ["discapacidad", "discapacidad", "text", "Tipo de discapacidad."],
+  ["tipoAlojamientoTemporalId", "tipo_alojamiento_temporal_id", "integer", "Id del tipo de alojamiento temporal."],
+  ["tipoAlojamientoTemporal", "tipo_alojamiento_temporal", "text", "Tipo de alojamiento temporal. Ej: En el mismo lote/vivienda."],
+  ["tipoAlojamientoNumeroContacto", "tipo_alojamiento_numero_contacto", "text", "DATO PERSONAL. Teléfono de contacto en el alojamiento temporal."],
+  ["tipoAlojamientoTemporalDireccion", "tipo_alojamiento_temporal_direccion", "text", "Dirección del alojamiento temporal."],
+]
+
+# =============================================================================
+[paquete.8145]
+nombre = "MTDH_SGR_EVENT_FUENT253"
+parametros = ["codigoEvento"]
+tabla = "sngr03_evento"
+descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): cabecera del evento adverso (entidad 'SGR EVENTO'). Fuente: DINARDAP paquete 8145 (FUENT253), consultado por código de evento. 1 fila = 1 evento: tipo, estado, fecha, ubicación de referencia, descripción y estimaciones. Es el padre lógico de sngr01_nucleo_familiar (mismo codigo_evento). Histórico append-only: la versión vigente es la de mayor version."
+clave = { codigoEvento = "codigo_evento" }
+columnas = [
+  ["param:codigoEvento", "codigo_evento", "text", "Código del evento consultado (parámetro de entrada). Une con sngr01_nucleo_familiar.codigo_evento. Ej: 2023-1803."],
+  ["idEvento", "evento_id", "integer", "Id interno del evento en la fuente."],
+  ["codigoEvento", "codigo_evento_fuente", "text", "Código del evento tal como lo devuelve la fuente (debe coincidir con codigo_evento)."],
+  ["estadoEventoId", "estado_evento_id", "integer", "Id del estado del evento."],
+  ["estadoEvento", "estado_evento", "text", "Estado del evento. Ej: Cerrado."],
+  ["fechaOcurrencia", "fecha_ocurrencia", "timestamptz", "Fecha y hora de ocurrencia del evento (la fuente la envía con zona horaria)."],
+  ["tipoEventoId", "tipo_evento_id", "integer", "Id del tipo de evento."],
+  ["tipoEvento", "tipo_evento", "text", "Tipo de evento. Ej: Sismo, Inundación."],
+  ["tipoOrigenEventoId", "tipo_origen_evento_id", "integer", "Id del tipo de origen del evento."],
+  ["tipoOrigenEvento", "tipo_origen_evento", "text", "Tipo de origen del evento. Ej: Natural, Antrópico, Otro."],
+  ["nombreOrigen", "nombre_origen", "text", "Nombre del origen del evento (texto libre)."],
+  ["descripcion", "descripcion", "text", "Descripción corta del evento (texto libre)."],
+  ["desarrollo", "desarrollo", "text", "Narrativa del desarrollo del evento (texto libre)."],
+  ["amenazasFuturas", "amenazas_futuras", "text", "Amenazas futuras identificadas (texto libre)."],
+  ["recomendaciones", "recomendaciones", "text", "Recomendaciones (texto libre)."],
+  ["provinciaId", "provincia_id", "integer", "Id de la provincia de referencia del evento (p. ej. epicentro); los núcleos pueden estar en otras provincias."],
+  ["provincia", "provincia", "text", "Provincia de referencia del evento."],
+  ["cantonId", "canton_id", "integer", "Id del cantón de referencia del evento."],
+  ["canton", "canton", "text", "Cantón de referencia del evento."],
+  ["parroquiaId", "parroquia_id", "integer", "Id de la parroquia de referencia del evento."],
+  ["parroquia", "parroquia", "text", "Parroquia de referencia del evento."],
+  ["coordLatitud", "coord_latitud", "numeric", "Latitud del evento (grados decimales, WGS84 supuesto)."],
+  ["coordLongitud", "coord_longitud", "numeric", "Longitud del evento (grados decimales, WGS84 supuesto)."],
+  ["coordAltitud", "coord_altitud", "numeric", "Altitud del evento (metros)."],
+  ["direccion", "direccion", "text", "Dirección de referencia del evento (texto libre)."],
+  ["lugarCercano", "lugar_cercano", "text", "Lugar cercano de referencia (texto libre)."],
+  ["culturaPredominante", "cultura_predominante", "text", "Cultura predominante en la zona afectada."],
+  ["estimacionTotalPoblacion", "estimacion_total_poblacion", "integer", "Estimación de la población total de la zona."],
+  ["estimacionTotalFamilias", "estimacion_total_familias", "integer", "Estimación del total de familias de la zona."],
+  ["estimacionTotalEdificaciones", "estimacion_total_edificaciones", "integer", "Estimación del total de edificaciones de la zona."],
+  ["estimacionAfectadosPoblacion", "estimacion_afectados_poblacion", "integer", "Estimación de población afectada."],
+  ["estimacionAfectadosFamilias", "estimacion_afectados_familias", "integer", "Estimación de familias afectadas."],
+  ["estimacionAfectadosEdificaciones", "estimacion_afectados_edificaciones", "integer", "Estimación de edificaciones afectadas."],
+  ["totalNucleos", "total_nucleos", "integer", "Total de núcleos familiares del evento según la fuente. Control: debe coincidir con las filas de sngr01_nucleo_familiar del mismo codigo_evento y versión vigente."],
+]
+
+  [[paquete.8145.cascada]]
+  paquete = 8144
+  parametro = "codigoEvento"
+  desde_parametro = "codigoEvento"   # por parámetro: si el 8145 falla, igual se consultan los núcleos

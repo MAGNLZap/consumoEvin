@@ -1,0 +1,6 @@
+# Finales de línea LF en el repositorio y en la copia de trabajo (el proceso también corre en servidores Linux).
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.pdf binary
+*.pem text eol=lf

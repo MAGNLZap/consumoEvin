@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+logs/
+# Muestras reales: contienen datos personales
+muestras/
+*.egg-info/
+# Configuración local de Claude Code
+.claude/settings.local.json

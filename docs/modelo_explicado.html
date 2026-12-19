@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modelo de datos EVIN</title>
+<meta name="claude:search" content="Explicación del modelo de datos para guardar la cabecera de cada evento, sus núcleos familiares y sus miembros consultados a un servicio de interoperabilidad: flujo de consultas en cascada, simulador de cómo se apilan las versiones, anatomía de una fila, hallazgos de calidad de una muestra real, decisiones y SQL de ejemplo. Diseño índigo noche con acentos amarillos. Similar a un diagrama entidad-relación comentado.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--noche:#14103F;--indigo:#4A41C4;--sol:#FFC62E;--cian:#19B5D9;--coral:#F0614E;--verde:#22B58A;
+--bg:light-dark(#F7F6FC,#0C0A26);--card:light-dark(#fff,#16133A);--ink:light-dark(#14103F,#ECEBFA);--mute:light-dark(#5E5A85,#A7A3CC);
+--line:light-dark(#E6E4F3,#2A265A);--acc:light-dark(#4A41C4,#A9A3FF);--bruma:light-dark(#E7E5FB,#262163);--pick:light-dark(#FFF4D1,#3A3217)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+h1,h2,h3{font-family:Sora,Inter,sans-serif;font-weight:700;line-height:1.08;margin:0 0 .5em;letter-spacing:-.01em}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(26px,3.4vw,38px);max-width:24ch}h3{font-size:18px;line-height:1.25}
+p{max-width:70ch;margin:0 0 1em}
+code{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace;font-size:.86em;overflow-wrap:anywhere}
+pre,.scroll{overflow-x:auto}
+.band{padding-block:clamp(40px,5vw,80px);padding-inline:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+.eye{display:block;font-size:13px;font-weight:600;color:var(--acc);margin:0 0 10px}
+.lead{color:var(--mute);font-size:17px}
+.note{font-size:13px;color:var(--mute)}
+.alt{background:var(--card)}
+.hero{position:relative;background:radial-gradient(rgba(255,255,255,.07) 1px,transparent 1.6px) 0 0/22px 22px,var(--noche);color:#fff;overflow:hidden}
+.hero .eye{color:var(--sol)}.hero p{color:#CFCBF0;font-size:17px}.hero .note{color:#A9A4DA;font-size:14px}
+.hero code{color:#fff}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(24px,4vw,64px);align-items:center}
+@media(max-width:900px){.top{grid-template-columns:minmax(0,1fr)}}
+#flow{width:100%;height:auto;display:block}
+#flow text{font-family:Inter,sans-serif}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:36px;border-top:1px solid #2E2A6B}
+@media(max-width:700px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.figs div{padding:16px 16px 0 0}.figs b{display:block;font:700 clamp(30px,4vw,44px)/1 Sora,sans-serif}
+.figs .s b{color:var(--sol)}.figs span{font-size:14px;color:#B9B5E2}
+.nav{display:flex;gap:8px;margin-top:32px}
+.nav a{flex:none;font-size:14px;font-weight:600;padding:8px 14px;border-radius:99px;border:1px solid #3A357A;color:#fff;text-decoration:none}
+.nav a:hover{border-color:var(--sol)}.nav a:focus-visible{outline:3px solid var(--sol);outline-offset:2px}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,3vw,40px)}
+@media(max-width:860px){.cols{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:clamp(18px,2.4vw,28px)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:500;color:var(--mute);font-size:13px;border-bottom-color:var(--ink)}
+td code{font-weight:600}
+.meta td:first-child{white-space:nowrap}
+.meta tr.m td:first-child code{color:var(--acc)}
+.sim{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:24px;margin-top:28px}
+@media(max-width:860px){.sim{grid-template-columns:minmax(0,1fr)}}
+.btns{display:flex;flex-direction:column;gap:8px}
+button{font:600 15px Inter,sans-serif;min-height:44px;padding:10px 16px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);text-align:left;cursor:pointer;transition:border-color .2s,background .2s}
+button:hover{border-color:var(--acc)}button:focus-visible{outline:3px solid var(--sol);outline-offset:2px}
+button.pri{background:var(--indigo);border-color:var(--indigo);color:#fff}
+button.err{border-color:var(--coral);color:var(--coral)}
+button.ghost{background:transparent;color:var(--mute)}
+.log{background:var(--noche);color:#DCD9F7;border-radius:14px;padding:14px 16px;font:13px/1.55 "JetBrains Mono",ui-monospace,Consolas,monospace;min-height:120px;margin-top:14px;white-space:pre-wrap}
+.log .ok{color:#7FE0BE}.log .e{color:#FF9A88}.log .t{color:#9C97CF}
+#tsim td{font-variant-numeric:tabular-nums}
+tr.vig td{background:var(--pick)}
+tr.vig td:first-child{box-shadow:inset 3px 0 var(--sol)}
+tr.nuevo td{animation:fl 1.2s ease-out}
+@keyframes fl{from{background:var(--sol)}}
+@media(prefers-reduced-motion:reduce){tr.nuevo td{animation:none}*{transition:none!important}}
+.find{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:28px}
+@media(max-width:960px){.find{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.find{grid-template-columns:minmax(0,1fr)}}
+.find div{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px;font-size:15px;color:var(--mute)}
+.find b{display:block;font:700 26px/1.1 Sora,sans-serif;color:var(--ink);margin:10px 0 8px}
+.st{display:inline-block;font:600 12px Inter,sans-serif;padding:2px 10px;border-radius:99px}
+.st.ok{background:light-dark(#DDF5EC,#123A2E);color:light-dark(#11795A,#7FE0BE)}
+.st.ri{background:light-dark(#FFF1C7,#3A3217);color:light-dark(#7A5600,#FFD86B)}
+.st.cr{background:light-dark(#FDE6E2,#3B1C2A);color:light-dark(#A3321F,#FFB3A5)}
+.legend{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:14px;color:var(--mute)}
+.dec{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:28px}
+@media(max-width:760px){.dec{grid-template-columns:minmax(0,1fr)}}
+.dec>div{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px 22px}
+.dec>div.abierta{background:var(--noche);border-color:var(--noche);color:#fff}
+.dec>div.abierta p{color:#CFCBF0}
+.dec p{margin:0;color:var(--mute);font-size:15px}
+.dec h3{margin:12px 0 6px}
+.sqlhead{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px}
+.sqlhead h3{margin:0}
+.copy{min-height:36px;padding:6px 14px;font-size:14px;flex:none}
+pre{background:var(--noche);color:#E4E1FB;padding:16px 18px;border-radius:14px;font:13.5px/1.55 "JetBrains Mono",ui-monospace,Consolas,monospace;margin:0}
+footer{background:var(--noche);color:#A9A4DA;font-size:14px}footer p{margin:0}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute);font-size:12px}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+ <div class="in top">
+  <div>
+   <span class="eye">Modelo de datos · Evaluación Inicial de Necesidades (EVIN)</span>
+   <h1>Tres tablas de información: el evento, sus núcleos y sus personas</h1>
+   <p>La EVIN la levanta en campo la Secretaría Nacional de Gestión de Riesgos (SNGR) tras un evento adverso; DINARDAP la expone como paquetes de interoperabilidad. Cada consulta con contenido nuevo se guarda como una <b>versión completa</b> con cinco columnas de metadata. Nada se reescribe ni se borra: si los datos no cambiaron o la consulta falla, no se inserta nada.</p>
+   <p class="note">Basado en la consulta real del evento 2023-1803 (18-12-2026). Toda fila de ejemplo es ficticia.</p>
+  </div>
+  <svg id="flow" viewBox="0 0 560 400" role="img" aria-label="Flujo: el código de evento consulta el paquete 8145, que llena sngr03_evento; con el mismo código se consulta el 8144, que llena sngr01_nucleo_familiar; cada nucleo_familiar_id consulta el 8143, que llena sngr02_miembro_familiar">
+   <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#19B5D9"/></marker>
+   </defs>
+   <rect x="0" y="24" width="150" height="62" rx="31" fill="#FFC62E"/>
+   <text x="75" y="50" text-anchor="middle" font-size="12" fill="#14103F">entrada</text>
+   <text x="75" y="70" text-anchor="middle" font-size="16" font-weight="700" fill="#14103F">codigoEvento</text>
+   <path d="M150 55 H212" stroke="#19B5D9" stroke-width="2.5" marker-end="url(#a)"/>
+   <rect x="220" y="10" width="340" height="90" rx="16" fill="#fff"/>
+   <text x="242" y="38" font-size="13" fill="#6A6690">paquete 8145 → tabla (cabecera)</text>
+   <text x="242" y="64" font-size="20" font-weight="700" fill="#14103F" font-family="Sora,Inter,sans-serif">sngr03_evento</text>
+   <text x="242" y="86" font-size="13" fill="#4A41C4">1 fila = 1 evento · total_nucleos = 1 089</text>
+   <path d="M390 100 V152" stroke="#19B5D9" stroke-width="2.5" marker-end="url(#a)"/>
+   <circle cx="390" cy="100" r="5" fill="#19B5D9"/>
+   <text x="402" y="134" font-size="13" fill="#CFCBF0">mismo codigoEvento</text>
+   <rect x="220" y="160" width="340" height="90" rx="16" fill="#fff"/>
+   <text x="242" y="188" font-size="13" fill="#6A6690">paquete 8144 → tabla</text>
+   <text x="242" y="214" font-size="20" font-weight="700" fill="#14103F" font-family="Sora,Inter,sans-serif">sngr01_nucleo_familiar</text>
+   <text x="242" y="236" font-size="13" fill="#4A41C4">1 fila = 1 núcleo · 1 089 en el evento</text>
+   <path d="M390 250 V302" stroke="#19B5D9" stroke-width="2.5" marker-end="url(#a)"/>
+   <circle cx="390" cy="250" r="5" fill="#19B5D9"/>
+   <text x="402" y="284" font-size="13" fill="#CFCBF0">por cada nucleo_familiar_id</text>
+   <rect x="220" y="310" width="340" height="90" rx="16" fill="#fff"/>
+   <text x="242" y="338" font-size="13" fill="#6A6690">paquete 8143 → tabla</text>
+   <text x="242" y="364" font-size="20" font-weight="700" fill="#14103F" font-family="Sora,Inter,sans-serif">sngr02_miembro_familiar</text>
+   <text x="242" y="386" font-size="13" fill="#4A41C4">1 fila = 1 persona · ≈2,3 por núcleo</text>
+  </svg>
+ </div>
+ <div class="in figs">
+  <div><b>1 089</b><span>núcleos en el evento 2023-1803</span></div>
+  <div><b>40 + 26 + 33</b><span>campos de 8144, 8143 y 8145</span></div>
+  <div><b>5</b><span>columnas de metadata por fila</span></div>
+  <div class="s"><b>≈9 min</b><span>cascada completa al ritmo seguro</span></div>
+ </div>
+ <nav class="in nav scroll" aria-label="Secciones"><a href="#sim">Versiones</a><a href="#fila">Anatomía de una fila</a><a href="#calidad">Calidad de la fuente</a><a href="#decidir">Decisiones</a><a href="#sql">SQL</a></nav>
+</header>
+
+<section class="band" id="sim">
+ <div class="in">
+  <span class="eye">Histórico append-only</span>
+  <h2>Cada cambio agrega una versión completa; la anterior se conserva</h2>
+  <p class="lead">Simule consultas del núcleo 99012 al paquete 8143 y observe <code>sngr02_miembro_familiar</code>. La versión vigente es la de mayor <code>version</code> para el núcleo (resaltada).</p>
+  <div class="sim">
+   <div>
+    <div class="btns">
+     <button id="b1" class="pri">Primera consulta</button>
+     <button id="b2">Llegan los mismos datos</button>
+     <button id="b3">Nace un bebé</button>
+     <button id="b4">Corrigen la edad de la jefa</button>
+     <button id="b5" class="err">Fuente inactiva (fault 13)</button>
+     <button id="b0" class="ghost">Reiniciar</button>
+    </div>
+    <div class="log" id="log" aria-live="polite"></div>
+   </div>
+   <div class="panel">
+    <div class="scroll"><table id="tsim"><thead><tr><th>version</th><th>created_at</th><th>nucleo_familiar_id</th><th>miembro_familiar_id</th><th>nombres</th><th>edad</th><th>parentesco</th></tr></thead><tbody></tbody></table></div>
+    <p class="note" id="cuenta" style="margin:12px 0 0"></p>
+   </div>
+  </div>
+  <p class="note" style="margin-top:14px">Datos ficticios.</p>
+ </div>
+</section>
+
+<section class="band alt" id="fila">
+ <div class="in">
+  <span class="eye">Anatomía de una fila</span>
+  <h2>El dato de la fuente, más cinco columnas que cuentan su origen</h2>
+  <p class="lead">Las columnas de información conservan los nombres de DINARDAP en snake_case. Cada valor se guarda tal como llega: el vacío pasa a NULL y lo que no convierte al tipo queda NULL, con el original en <code>raw_data</code>. El detalle de cada columna está en el diccionario de datos.</p>
+  <div class="cols">
+   <div class="panel">
+    <h3><code>sngr01_nucleo_familiar</code> <span class="st ri">8144</span></h3>
+    <div class="scroll"><table class="meta"><tbody id="fnuc"></tbody></table></div>
+   </div>
+   <div>
+    <div class="panel">
+     <h3><code>sngr02_miembro_familiar</code> <span class="st ri">8143</span></h3>
+     <div class="scroll"><table class="meta"><tbody id="fmie"></tbody></table></div>
+    </div>
+    <div class="panel" style="margin-top:20px">
+     <h3>Columnas de metadata</h3>
+     <div class="scroll"><table class="meta stack"><thead><tr><th>Columna</th><th>Para qué sirve</th></tr></thead><tbody id="fcar"></tbody></table></div>
+    </div>
+   </div>
+  </div>
+  <p class="note" style="margin-top:18px">Nombres de tabla <code>sngrNN_entidad</code>: NN es el orden en que se incorporó cada paquete (01 núcleos, 02 miembros, 03 evento). La tabla del evento no tiene datos personales. Valores ficticios.</p>
+ </div>
+</section>
+
+<section class="band" id="calidad">
+ <div class="in">
+  <span class="eye">Calidad de la fuente</span>
+  <h2>Respuestas estables, pero el 8 % de los núcleos no devuelve sus miembros</h2>
+  <div class="legend"><span class="st cr">Crítico</span>afecta la completitud<span class="st ri">A vigilar</span>requiere cuidado al analizar<span class="st ok">Controlado</span>el proceso ya lo resuelve</div>
+  <div class="find" id="hall"></div>
+  <p class="note" style="margin-top:16px">Cascada completa del evento 2023-1803 (18-12-2026): la cabecera del evento, 1 089 núcleos y 2 905 personas de 1 001 núcleos.</p>
+ </div>
+</section>
+
+<section class="band alt" id="decidir">
+ <div class="in">
+  <span class="eye">Decisiones</span>
+  <h2>Siete decisiones tomadas, tres por resolver</h2>
+  <div class="dec" id="decs"></div>
+ </div>
+</section>
+
+<section class="band" id="sql">
+ <div class="in">
+  <span class="eye">Consultas de ejemplo</span>
+  <h2>Para analizar, filtre siempre la versión vigente</h2>
+  <div class="cols" id="sqls" style="margin-top:28px"></div>
+ </div>
+</section>
+
+<footer class="band"><div class="in"><p>Las tablas contienen datos personales (cédulas, nombres, teléfonos): aplica la LOPDP. Las réplicas reciben los mismos datos que el data lake.</p></div></footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ---------- simulador ---------- */
+const base=[
+ {m:20101,n:'Rosa Ejemplo Vera',e:41,p:'Jefe/a de familia'},
+ {m:20102,n:'Luis Ejemplo Vera',e:12,p:'Hijo/hija'},
+ {m:20103,n:'Ana Ejemplo Vera',e:8,p:'Hijo/hija'}];
+let filas=[],ver=0,actual=null,reloj=0,ultimo=new Set();
+const huella=a=>JSON.stringify(a);
+const hora=()=>{reloj+=7;const h=9+Math.floor(reloj/60),m=reloj%60;return `2026-12-18 ${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`};
+function log(t,c){const l=$('log');l.innerHTML+=`<span class="${c||''}">${esc(t)}</span>\n`;l.scrollTop=l.scrollHeight}
+function consultar(datos,etiqueta){
+ log(`$ consumo consultar 8143 99012   # ${etiqueta}`,'t');
+ if(!datos){log('✖ FAULT 13 · fuente de información inactiva','e');log('  No se guarda nada; la versión vigente no cambia.','e');ultimo=new Set();pintar();return}
+ if(actual&&huella(actual)===huella(datos)){log(`✔ Sin cambios · sigue vigente v${ver} · 0 filas insertadas`,'ok');ultimo=new Set();pintar();return}
+ const prev=actual?new Set(actual.map(huella)):new Set();
+ ver++;const f=hora();ultimo=new Set();
+ datos.forEach(d=>{filas.push({v:ver,f,...d});ultimo.add(filas.length-1)});
+ const ag=datos.filter(d=>!prev.has(huella(d))).length,el=actual?actual.filter(d=>!datos.map(huella).includes(huella(d))).length:0;
+ log(`✔ Versión v${ver} · ${datos.length} filas insertadas`+(actual?` (+${ag} / −${el} frente a v${ver-1})`:' (primera carga)'),'ok');
+ actual=datos;pintar();
+}
+function pintar(){
+ $('tsim').tBodies[0].innerHTML=filas.map((r,i)=>`<tr class="${r.v===ver?'vig':''} ${ultimo.has(i)?'nuevo':''}"><td>${r.v}</td><td>${esc(r.f)}</td><td>99012</td><td>${r.m}</td><td>${esc(r.n)}</td><td>${r.e}</td><td>${esc(r.p)}</td></tr>`).join('')||'<tr><td colspan="7" class="note">Tabla vacía: el núcleo aún no se ha consultado.</td></tr>';
+ $('cuenta').textContent=filas.length?`${filas.length} filas en la tabla · ${ver} ${ver===1?'versión':'versiones'} · vigente: v${ver} con ${actual.length} personas`:'';
+}
+$('b1').onclick=()=>consultar(actual||base,'primera consulta');
+$('b2').onclick=()=>consultar(actual||base,'mismos datos');
+$('b3').onclick=()=>consultar([...(actual||base).filter(x=>x.m!==20104),{m:20104,n:'Bebé Ejemplo Vera',e:0,p:'Hijo/hija'}],'nace un bebé');
+$('b4').onclick=()=>consultar((actual||base).map(x=>x.m===20101?{...x,e:42}:x),'corrigen edad');
+$('b5').onclick=()=>consultar(null,'fuente inactiva');
+$('b0').onclick=()=>{filas=[];ver=0;actual=null;reloj=0;ultimo=new Set();$('log').innerHTML='';pintar()};
+consultar(base,'primera consulta');consultar([...base,{m:20104,n:'Bebé Ejemplo Vera',e:0,p:'Hijo/hija'}],'nace un bebé');
+
+/* ---------- filas de ejemplo ---------- */
+const ejNuc=[['codigo_evento','2023-1803'],['nucleo_familiar_id','99012'],['damnificado','true'],['provincia_id','7'],['provincia','EL ORO'],['canton_id','61'],['canton','MACHALA'],['parroquia_id','286'],['parroquia','MACHALA'],['edificacion_id','99120'],['tipo_edificacion','Casa/Villa'],['edificacion_nivel_danio','Destruida'],['edificacion_manzana','S/N'],['edificacion_coord_latitud','-3.2581'],['edificacion_coord_longitud','-79.9554'],['jefe_familia_cedula','0700000555'],['jefe_familia_nombres','Rosa'],['jefe_familia_apellidos','Ejemplo Vera'],['… 23 columnas más','']];
+const ejMie=[['nucleo_familiar_id','99012'],['miembro_familiar_id','20101'],['cedula','0700000555'],['nombres','Rosa'],['apellidos','Ejemplo Vera'],['parentesco','Jefe/a de familia'],['edad','41'],['sexo_id','2'],['sexo','Mujer'],['herido','false'],['fallecido','false'],['desaparecido','false'],['… 14 columnas más','']];
+const ejCar=[
+ ['version','2','Número de versión para la clave (evento o núcleo). La vigente es la mayor; con la clave identifica una carga completa.'],
+ ['created_at','2026-12-18 09:14','Cuándo se guardó la versión. Igual en todas sus filas.'],
+ ['row_num','1','Posición de la fila en la respuesta de DINARDAP. Completa la llave primaria: clave + version + row_num.'],
+ ['content_hash','9c0e…','Huella SHA-256 de toda la respuesta. Si la siguiente consulta da la misma huella, no se inserta nada.'],
+ ['raw_data','{"sexo":"2","sexoId":"Mujer",…}','La fila tal como llegó, en texto. Respaldo de la conversión de tipos y registro de campos nuevos.']];
+const fila=([k,v],m)=>`<tr${m?' class="m"':''}><td><code>${esc(k)}</code></td><td>${esc(v)}</td></tr>`;
+$('fnuc').innerHTML=ejNuc.map(r=>fila(r)).join('')+ejCar.map(r=>fila(r,1)).join('');
+$('fmie').innerHTML=ejMie.map(r=>fila(r)).join('')+fila(['+ 5 de metadata','las mismas que en núcleos'],1);
+$('fcar').innerHTML=ejCar.map(([k,,d])=>`<tr class="m"><td><code>${k}</code></td><td>${esc(d)}</td></tr>`).join('');
+
+/* ---------- hallazgos (docs/DATOS.md) ---------- */
+const st={cr:'Crítico',ri:'A vigilar',ok:'Controlado'};
+const hall=[
+ ['cr','87 de 1 089','núcleos fallan siempre en 8143 (58 fault 13 y 29 fault 14), también al reintentar; 79 tienen id menor a 7000. Registros rotos en la fuente: el proceso los lista para reportarlos a DINARDAP.'],
+ ['cr','≈43 %','de las personas llegan sin parentesco. Limita cualquier análisis por rol familiar.'],
+ ['ri','≈900 rellenos','en texto libre de 1 089 núcleos: S/N, N/A, NN, «.», No aplica… sobre todo en manzana y número de vivienda. Se guardan tal cual; la limpieza se acuerda tras perfilar cada campo.'],
+ ['ri','Ubicación del evento','EL ORO / BALAO es la zona de referencia del evento (8145), pero ningún núcleo está en Balao: 1 045 en Machala, 39 en El Guabo y 5 en Cuenca. Analizar la afectación con la ubicación de cada núcleo.'],
+ ['ri','fecha_ocurrencia','llega como medianoche UTC y se guarda fiel (timestamptz). En hora de Ecuador se ve como el día anterior a las 19:00: para la fecha usar (fecha_ocurrencia AT TIME ZONE \'UTC\')::date.'],
+ ['ri','238 núcleos','declaran en su edificación una cantidad de núcleos distinta a la devuelta. Es un dato de campo, no un conteo: no usar como control.'],
+ ['ri','5 en Cuenca','núcleos de AZUAY sin parroquia en un evento de El Oro; además hay coordenadas fuera de la zona (latitud hasta 0,33). Validar antes de mapear.'],
+ ['ri','13 cédulas','de jefe de familia con menos de 10 dígitos: posible pérdida de ceros a la izquierda en la fuente.'],
+ ['ri','38 jefes vacíos','(3,5 % de los núcleos). En 16 el informante declara ser el jefe: usar informante_* como respaldo.'],
+ ['ri','6 catálogos','llegan solo como id, sin descripción (ocupación, tenencia, actividad económica, medio de vida, daño a medios de vida, ingreso). Hay que pedirlos a la fuente.'],
+ ['ok','Fallos momentáneos','fault 05, fault interno y filas vacías aparecen y desaparecen en minutos. El proceso los reintenta una vez al final (60 s después); una fila vacía se rechaza como INCOMPLETA.'],
+ ['ok','1 089 = 1 089','total_nucleos del evento (8145) coincide con los núcleos cargados de 8144: es el control de completitud del evento.'],
+ ['ok','sexo ↔ sexoId','vienen invertidos en 8143. El mapeo los asigna a la columna correcta y raw_data conserva el original.'],
+ ['ok','Estable','Dos consultas seguidas dieron la misma huella y el mismo orden: no hay campos volátiles que generen versiones falsas.']];
+$('hall').innerHTML=hall.map(([c,b,t])=>`<div><span class="st ${c}">${st[c]}</span><b>${esc(b)}</b>${esc(t)}</div>`).join('');
+
+/* ---------- decisiones ---------- */
+const decs=[
+ [0,'Solo tablas de información','Una tabla por paquete. Consultas sin cambios, errores y tiempos van a consola y a logs/procesos_AAAAMM.jsonl, no a tablas de control.'],
+ [0,'raw_data en cada fila','La fila original se guarda en jsonb: respalda la conversión de tipos y revela campos nuevos de DINARDAP.'],
+ [0,'Valores tal como llegan','Sin limpiezas de contenido: S/N, N/A o 0 se conservan. Solo el vacío pasa a NULL.'],
+ [0,'Data lake y réplicas idénticas','El proceso escribe solo en el data lake; las réplicas reciben todo, incluidos datos personales, comparando versiones (clave + version) y copiando las que faltan.'],
+ [0,'La cascada no se detiene por un hijo','Si un núcleo falla, la cascada sigue; los fallos momentáneos se reintentan una vez al final y el resumen lista los ids que no respondieron.'],
+ [0,'Fechas fieles a la fuente','fecha_ocurrencia del evento se guarda como timestamptz tal como llega (medianoche UTC), sin convertirla a date.'],
+ [0,'La cascada entra por el evento','consultar 8145 trae la cabecera, luego los núcleos (8144, mismo código) y los miembros (8143). Si el 8145 falla, los núcleos se consultan igual. Entrar por 8144 sigue siendo válido.'],
+ [1,'Núcleo que pasa a 0 filas','Sin filas no hay qué insertar: su última versión con datos sigue vigente. El proceso lo avisa en consola y log. ¿Es aceptable?'],
+ [1,'Catálogos sin descripción','Seis campos solo traen id. ¿Se piden a la fuente y se agregan como tablas sngr de catálogo, o se dejan como id?'],
+ [1,'Reglas de limpieza','Definir, con el perfil de valores de cada campo, qué rellenos se normalizan y dónde (vistas o columnas derivadas), sin tocar la tabla de origen.']];
+$('decs').innerHTML=decs.map(([a,h,t])=>`<div class="${a?'abierta':''}"><span class="st ${a?'ri':'ok'}">${a?'Por resolver':'Tomada'}</span><h3>${esc(h)}</h3><p>${esc(t)}</p></div>`).join('');
+
+/* ---------- sql ---------- */
+const sqls=[
+ ['Evento y control de completitud',`SELECT e.codigo_evento, e.tipo_evento,
+       (e.fecha_ocurrencia AT TIME ZONE 'UTC')::date AS fecha,
+       e.total_nucleos,
+       (SELECT count(*) FROM sngr01_nucleo_familiar n
+         WHERE n.codigo_evento = e.codigo_evento
+           AND n.version = (SELECT max(version)
+                 FROM sngr01_nucleo_familiar
+                 WHERE codigo_evento = e.codigo_evento)) AS nucleos_cargados
+FROM sngr03_evento e
+WHERE e.version = (SELECT max(version) FROM sngr03_evento
+                   WHERE codigo_evento = e.codigo_evento);`],
+ ['Núcleos vigentes de un evento',`SELECT *
+FROM sngr01_nucleo_familiar n
+WHERE n.codigo_evento = '2023-1803'
+  AND n.version = (
+    SELECT max(version)
+    FROM sngr01_nucleo_familiar
+    WHERE codigo_evento = n.codigo_evento);`],
+ ['Miembros vigentes de cada núcleo vigente',`WITH nuc AS (
+  SELECT DISTINCT ON (nucleo_familiar_id) *
+  FROM sngr01_nucleo_familiar
+  WHERE codigo_evento = '2023-1803'
+  ORDER BY nucleo_familiar_id, version DESC
+), mie AS (
+  SELECT DISTINCT ON (nucleo_familiar_id, miembro_familiar_id) *
+  FROM sngr02_miembro_familiar m
+  WHERE version = (SELECT max(version)
+        FROM sngr02_miembro_familiar
+        WHERE nucleo_familiar_id = m.nucleo_familiar_id)
+)
+SELECT nuc.canton, nuc.edificacion_nivel_danio,
+       mie.nombres, mie.edad, mie.sexo
+FROM nuc JOIN mie USING (nucleo_familiar_id);`],
+ ['Historia de un núcleo: qué cambió y cuándo',`SELECT version, created_at,
+       count(*) AS personas
+FROM sngr02_miembro_familiar
+WHERE nucleo_familiar_id = 99012
+GROUP BY version, created_at
+ORDER BY version;`],
+ ['Filas que entraron en la última versión',`SELECT raw_data
+FROM sngr02_miembro_familiar
+WHERE nucleo_familiar_id = 99012 AND version = 2
+EXCEPT
+SELECT raw_data
+FROM sngr02_miembro_familiar
+WHERE nucleo_familiar_id = 99012 AND version = 1;`]];
+$('sqls').innerHTML=sqls.map(([t,s],i)=>`<div><div class="sqlhead"><h3>${esc(t)}</h3><button class="copy" data-i="${i}">Copiar</button></div><pre><code>${esc(s)}</code></pre></div>`).join('');
+$('sqls').addEventListener('click',async e=>{const b=e.target.closest('.copy');if(!b)return;try{await navigator.clipboard.writeText(sqls[b.dataset.i][1]);b.textContent='Copiado'}catch{b.textContent='No se pudo copiar'}setTimeout(()=>b.textContent='Copiar',1500)});
+}
+</script>
+</body>
+</html>

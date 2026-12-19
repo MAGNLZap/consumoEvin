@@ -1,0 +1,105 @@
+8144 MTDH_SGR_EVENT_NUCLEOS_FAMILIARES
+
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:int="http://interoperabilidad.dinardap.gob.ec/interoperador/">
+   <soapenv:Header/>
+   <soapenv:Body>
+      <int:consultar>
+         <!--Optional:-->
+         <parametros>
+            <!--Zero or more repetitions:-->
+            <parametro>
+               <nombre>codigoPaquete</nombre>
+               <valor>8144</valor>
+            </parametro>
+            <parametro>
+               <nombre>codigoEvento</nombre>
+               <valor>2023-1803</valor>
+            </parametro>
+         </parametros>
+      </int:consultar>
+   </soapenv:Body>
+</soapenv:Envelope>
+
+RESULTADO:
+
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+   <soap:Body>
+      <soap:Fault>
+         <faultcode>soap:Server</faultcode>
+         <faultstring>Error al consultar</faultstring>
+         <detail>
+            <ns2:consultarFault xmlns:ns2="http://interoperabilidad.dinardap.gob.ec/interoperador/">
+               <faultCode>13</faultCode>
+               <faultString>13:FUENTE DE INFORMACIÓN INACTIVA</faultString>
+               <faultMessageUser>13:FUENTE DE INFORMACIÓN INACTIVA</faultMessageUser>
+               <timeStamp>2026-12-17 10:30:03</timeStamp>
+            </ns2:consultarFault>
+         </detail>
+      </soap:Fault>
+   </soap:Body>
+</soap:Envelope>
+
+
+8143 MTDH_SNGR_EVENT_MIEM_FAMILIARES
+
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+xmlns:int="http://interoperabilidad.dinardap.gob.ec/interoperador/">
+<soapenv:Header/>
+<soapenv:Body>
+<int:consultar>
+<parametros>
+<parametro>
+<nombre>codigoPaquete</nombre>
+<valor>8143</valor>
+</parametro>
+<parametro>
+<nombre>nucleoFamiliarId</nombre>
+<valor>4925</valor>
+</parametro>
+</parametros>
+</int:consultar>
+</soapenv:Body>
+</soapenv:Envelope>
+
+RESULTADO: OK.
+
+
+8145 MTDH_SGR_EVENT_FUENT253
+
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/"
+xmlns:int="http://interoperabilidad.dinardap.gob.ec/interoperador/">
+<soapenv:Header/>
+<soapenv:Body>
+<int:consultar>
+<parametros>
+<parametro>
+<nombre>codigoPaquete</nombre>
+<valor>8145</valor>
+</parametro>
+<parametro>
+<nombre>codigoEvento</nombre>
+<valor>2023-1803</valor>
+</parametro>
+</parametros>
+</int:consultar>
+</soapenv:Body>
+</soapenv:Envelope>
+
+RESULTADO:
+
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+   <soap:Body>
+      <soap:Fault>
+         <faultcode>soap:Server</faultcode>
+         <faultstring>Error al consultar</faultstring>
+         <detail>
+            <ns2:consultarFault xmlns:ns2="http://interoperabilidad.dinardap.gob.ec/interoperador/">
+               <faultCode>14</faultCode>
+               <faultString>14:ERROR INESPERADO[{"type":"https:\/\/tools.ietf.org\/html\/rfc2616#section-10","title":"An error occurred","status":404,"detail":"Not Found"}]</faultString>
+               <faultMessageUser>14:ERROR INESPERADO[{"type":"https:\/\/tools.ietf.org\/html\/rfc2616#section-10","title":"An error occurred","status":404,"detail":"Not Found"}]</faultMessageUser>
+               <timeStamp>2026-12-17 10:34:44</timeStamp>
+            </ns2:consultarFault>
+         </detail>
+      </soap:Fault>
+   </soap:Body>
+</soap:Envelope>

@@ -1,0 +1,38 @@
+# Catálogos explicativos entregados por la fuente (SNGR), para quienes consumen los datos.
+# SOLO documentación: no cambia tablas, datos, COMMENT ON ni la lógica del proceso.
+# Lo usa scripts/generar_docs.py para el diccionario (Markdown y HTML).
+#
+# paquete / columna : dónde está la variable (debe existir en paquetes.toml)
+# fuente            : número de fuente que indica la SNGR en su definición
+# valores           : [código, categoría] tal como los define la fuente
+# observado         : [código, texto que llega en la columna de descripción, personas] en los datos cargados
+# observado_nota    : de cuándo y de qué datos sale lo observado; diferencias con la definición
+
+[[catalogo]]
+paquete = 8143
+columna = "tipo_alojamiento_temporal_id"
+campo = "tipoAlojamientoTemporalId"
+fuente = "254"
+descripcion = "Identifica el tipo de alojamiento o lugar de permanencia de la persona afectada."
+tipo_respuesta = "Entero, asociado al catálogo de tipos de alojamiento temporal."
+valores = [
+  [6, "Se desconoce su ubicación."],
+  [7, "Permanece en su vivienda."],
+  [8, "Permanece en otra propiedad."],
+  [9, "Permanece en alojamiento temporal."],
+  [10, "Permanece en casa de acogida."],
+  [11, "Permanece en refugio espontáneo."],
+]
+nota_fuente = [
+  "La variable permite diferenciar las condiciones de permanencia de la población afectada, incluyendo a las personas que permanecen en sus viviendas, otras propiedades, alojamientos temporales, casas de acogida o refugios espontáneos.",
+  "Según la SNGR, esta información contribuye a la caracterización de la población afectada y al desarrollo de las acciones institucionales de la estrategia de contención emocional.",
+]
+observado = [
+  [1, "En el mismo lote/vivienda", 2129],
+  [2, "En casa de acogida", 499],
+  [3, "En albergue", 146],
+  [4, "En refugio", 61],
+  [5, "Otra vivienda de su propiedad", 62],
+  [6, "Se desconoce su ubicación", 8],
+]
+observado_nota = "Evento 2023-1803, versión vigente, 2 905 personas (18-12-2026). Los datos usan los códigos 1 a 6 y solo el 6 coincide con la definición; los códigos 7 a 11 no aparecen. Parece otra versión del catálogo: hasta confirmarlo con la SNGR, no traducir los códigos con esta tabla y usar el texto de la columna tipo_alojamiento_temporal, que llega en cada fila."

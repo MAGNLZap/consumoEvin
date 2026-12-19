@@ -1,0 +1,66 @@
+# ConsumoEvin
+
+**Dominio:** Evaluación Inicial de Necesidades (**EVIN**) tras eventos adversos. La información es de la **Secretaría Nacional de Gestión de Riesgos (SNGR)**, de ahí el prefijo `sngr` de las tablas. Se obtiene por SOAP del **interoperador v2 de DINARDAP**.
+
+CLI en Python (`consumo`) que consulta los paquetes y los guarda en un **data lake** PostgreSQL como histórico append-only, con cascada entre paquetes y copia a N **réplicas** idénticas. Corre local o en un servidor vía SSH/cron.
+
+Antes de tocar datos o modelo, leer **`docs/DATOS.md`** (qué es cada paquete, cómo se relacionan, calidad de la fuente).
+
+## Decisiones del usuario (no revertir sin preguntar)
+
+- **"EVIN" es un concepto de negocio, no un identificador técnico.** Va en la documentación y en los comentarios, no en nombres de código, comandos, variables ni esquemas. El paquete y el comando se llaman `consumo` y las variables son genéricas, para poder sumar más servicios. No inventar nombres a partir de la carpeta.
+- **Terminología:** *data lake* = base principal donde escribe el proceso (`DATALAKE_DSN`). *Réplicas* = copias idénticas (`REPLICAS`, `REPLICA_<NOMBRE>`). No usar "canónica" ni "espejo" en textos visibles.
+- **La BD solo contiene tablas de información**, una por paquete: `sngrNN_<entidad>` (NN = orden en que se incorporó): `sngr01_nucleo_familiar` (8144), `sngr02_miembro_familiar` (8143), `sngr03_evento` (8145, cabecera y padre lógico por `codigo_evento`). Nada de tablas de control, ejecución, auditoría o sincronización.
+- **Sin esquema en la documentación ni en el DDL por defecto:** los nombres van sin calificar y se crean en `public`. El esquema solo se configura por conexión (`?options=-csearch_path%3D<esquema>`), y el código valida con `current_schema()`. `consumo ddl --esquema X` genera el DDL calificado para otro esquema.
+- La metadata del proceso va **como columnas en inglés** al final de cada tabla: `version`, `created_at`, `row_num`, `content_hash`, `raw_data`. Llave primaria = columna(s) clave + `version` + `row_num`.
+- **Sin transformaciones de contenido**: los valores se guardan tal cual llegan (S/N, N/A, 0... incluidos); solo el vacío pasa a NULL y lo que no convierte al tipo queda NULL con el original en `raw_data`. Cualquier limpieza se decide **después** de analizar el universo de valores de cada campo, con el usuario.
+- **Append-only**: una consulta inserta una versión nueva (todas sus filas) solo si `content_hash` cambió; si no, no inserta nada. Nunca UPDATE ni DELETE.
+- **Errores de consulta no van a la BD**: consola explicativa (qué pasó / qué hacer) + `logs/` (log de texto, `procesos_AAAAMM.jsonl` con la metadata de cada consulta, `errores/*.xml`).
+- **Réplicas idénticas** al data lake (accesos seguros; reciben datos personales). Se sincronizan al final de `consultar` (salvo `--sin-replica`) o con `consumo replicar`.
+- Toda tabla y columna lleva `COMMENT ON`. El usuario ejecuta el DDL él mismo: entregar SQL, no ejecutarlo en sus servidores.
+- Python garantiza la consistencia (transacción por carga, advisory locks, comparación de conjuntos en las réplicas).
+- **No arriesgar bloqueos de DINARDAP**: el usuario no quiere probar límites por ahora. Todo pasa por `ritmo.py` (pausa 0.3 s, ≤120/min, reintentos solo red/429-503, freno tras 5 errores de servicio, parada inmediata ante credenciales rechazadas; fallos momentáneos —fault 05 e INCOMPLETA— se reintentan una sola vez al final, cuando cada uno lleva 60 s desde que falló; fallos persistentes —fault 13/14 en las 2 últimas ejecuciones— se omiten en las cascadas 7 días, detectados desde `logs/` por `fallidos.py`). El tope por minuto es el límite real: optimizar = hacer menos consultas, nunca más rápidas o en paralelo. No bajar esos valores ni hacer pruebas de carga sin que el usuario lo pida.
+
+## Fuente única del modelo: `paquetes.toml`
+
+Define por paquete: parámetros, tabla, clave, columnas `[campo DINARDAP, columna, tipo, comentario]` y cascada. De él se **generan** (no editar a mano):
+
+```bash
+python scripts/generar_docs.py   # sql/001_tablas_sngr.sql + docs/DICCIONARIO_DATOS.md + docs/diccionario_datos.html
+```
+
+Cambiar el modelo = editar `paquetes.toml` → regenerar → el usuario aplica el SQL.
+
+`catalogos.toml` = catálogos explicativos que entrega la fuente (código → categoría), **solo documentación** para quienes consumen los datos: el generador los agrega al diccionario, no cambian tablas, `COMMENT ON`, datos ni el proceso. Registrar también lo observado en los datos (conteos agregados) y avisar si no coincide con la definición. Ojo: `CREATE TABLE IF NOT EXISTS` no altera tablas existentes; un cambio de columnas requiere un `ALTER` escrito a mano.
+
+## Código (`src/consumo/`)
+
+| Módulo | Responsabilidad |
+|---|---|
+| `soap.py` | Sobre SOAP, transporte HTTP (Basic + CA de `certs/`) o simulado, parser tolerante, catálogo de errores explicados |
+| `normalizar.py` | `content_hash`: SHA-256 de las filas, independiente del orden |
+| `modelo.py` | Metadata, conversión de tipos (lo que no convierte → NULL + aviso; original en `raw_data`), DDL |
+| `repositorio.py` | Guardar versión si cambió (COPY, lock por clave), candado global de ejecución |
+| `ritmo.py` | Transporte protegido: pausa, tope/min, reintentos de red/saturación |
+| `fallidos.py` | Lee `logs/procesos_*.jsonl` y lista las consultas con fault 13/14 persistente que la cascada omite unos días |
+| `proceso.py` | Orquestación + cascada + freno de emergencia + eventos JSONL |
+| `espejo.py` | Réplicas: sync por diferencia de conjuntos (clave, version) con COPY; huella para verificar |
+| `diccionario.py` | Diccionario Markdown/HTML con diagrama |
+| `cli.py` | Comandos: `conexiones paquetes ddl diccionario probar consultar replicar verificar estado` |
+
+## Comandos
+
+```bash
+.venv\Scripts\consumo conexiones                  # prueba las BD del .env (solo lectura)
+.venv\Scripts\consumo probar 8143 4925            # sin BD: estructura y perfil, guarda XML en muestras/
+.venv\Scripts\consumo consultar 8145 2023-1803    # flujo completo: evento → núcleos → miembros
+$env:SIMULADO_DIR="tests/fixtures"                # modo sin DINARDAP
+```
+
+Tests: `pytest` (unitarios). Con PostgreSQL desechable: `TEST_ADMIN_DSN=postgresql://postgres@localhost:55432/postgres pytest` (crea/borra `consumo_test_*`). En esta PC hay binarios PG 18 en `C:\Tools\pgsql\18\bin` para levantar un clúster temporal (no hay servidor local permanente).
+
+## Entorno y seguridad
+
+- Windows, Python 3.14, venv en `.venv`. El Bash de Git falla en esta PC: usar PowerShell. En PowerShell 5, `>` escribe UTF-16: generar archivos desde Python.
+- DINARDAP no envía el certificado intermedio de Sectigo: se usa `certs/dinardap_ca.pem` (público) por defecto.
+- `.env` (credenciales), `muestras/` y `logs/` tienen datos personales: nunca imprimirlos en documentos, páginas ni commits. Los ejemplos van ficticios; `tests/fixtures` tiene estructura real con datos personales ficticios.

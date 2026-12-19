@@ -1,0 +1,168 @@
+# Guía básica de comandos
+
+Cómo correr el consumo de la **Evaluación Inicial de Necesidades (EVIN)** de la SNGR desde DINARDAP hacia el data lake y sus réplicas.
+
+## 0. Antes de empezar
+
+Todos los comandos se ejecutan en **PowerShell**, desde la carpeta del proyecto:
+
+```powershell
+cd C:\Proyectos\ConsumoEvin
+```
+
+El programa se llama `consumo` y vive en el entorno virtual: `.\.venv\Scripts\consumo`.
+
+> **Ojo con Bash.** En Bash (Git Bash, o `!` dentro de Claude Code) las barras `\` se borran y el comando no se encuentra. Ahí se escribe con `/` y `.exe`: `.venv/Scripts/consumo.exe estado`. En esta PC el Bash de Git suele fallar: preferir PowerShell.
+
+La configuración está en `.env`. Nunca se comparte ni se sube al repositorio, porque tiene credenciales:
+
+| Variable | Qué es |
+|---|---|
+| `DINARDAP_USUARIO`, `DINARDAP_CLAVE` | Acceso al servicio de DINARDAP |
+| `DATALAKE_DSN` | Conexión al **data lake**, la única base donde escribe el proceso |
+| `REPLICAS` | Nombres de las **réplicas**, separados por coma (vacío = sin réplicas) |
+| `REPLICA_<NOMBRE>` | Conexión de cada réplica. Ejemplo: `REPLICAS=local_stage` → `REPLICA_LOCAL_STAGE=postgresql://...` |
+
+## 1. Comprobar que todo está listo
+
+```powershell
+.\.venv\Scripts\consumo conexiones
+```
+
+Prueba el data lake y cada réplica: conexión, esquema, que existan las tablas y que el usuario tenga permiso para leer e insertar. **No escribe nada ni consulta a DINARDAP.** Si algo falla, dice qué hacer. Úsalo siempre que cambies el `.env`.
+
+```powershell
+.\.venv\Scripts\consumo estado
+```
+
+Muestra cuántas filas, claves y versiones hay en cada tabla del data lake, y cuándo fue la última carga.
+
+## 2. Mirar un paquete sin guardar nada
+
+```powershell
+.\.venv\Scripts\consumo probar 8143 4925
+```
+
+Hace **una** consulta a DINARDAP y muestra la estructura de la respuesta y un perfil de cada campo. **No toca ninguna base.** Guarda el XML en `muestras/`, que contiene datos personales, así que no se comparte.
+
+- `--filas 0`: no imprime filas de ejemplo.
+
+## 3. Cargar datos (el comando principal)
+
+```powershell
+.\.venv\Scripts\consumo consultar 8145 2023-1803
+```
+
+Consulta el evento y sigue la **cascada**, de padre a hijos:
+
+1. **8145** cabecera del evento (tipo, estado, fecha, total de núcleos) → tabla `sngr03_evento`
+2. **8144** núcleos familiares del evento → tabla `sngr01_nucleo_familiar`
+3. **8143** miembros de **cada** núcleo → tabla `sngr02_miembro_familiar`
+4. Al final, sincroniza las réplicas.
+
+Si el 8145 falla, los núcleos y miembros se consultan igual (el 8144 usa el mismo código de evento, no la respuesta del 8145).
+Entrar por `consultar 8144 <codigo_evento>` sigue funcionando: trae núcleos y miembros, sin la cabecera del evento.
+
+En cada consulta:
+
+| Lo que devuelve DINARDAP | Lo que hace |
+|---|---|
+| Datos distintos a los guardados | Inserta una **versión nueva** (la anterior se conserva) |
+| Los mismos datos | **Nada**: "SIN CAMBIOS" |
+| Un error | **Nada** en la base: lo explica en pantalla y en `logs/` |
+
+Un evento completo (≈1 100 consultas) tardaba **≈12,5 minutos**; desde que se omiten los núcleos que fallan siempre, **≈8 minutos** (≈1 010 consultas). Las pausas son a propósito, para no bloquear DINARDAP.
+
+Opciones útiles:
+
+| Opción | Para qué | Ejemplo |
+|---|---|---|
+| `--limite-cascada N` | Prueba rápida: solo los primeros N núcleos | `consultar 8145 2023-1803 --limite-cascada 20` |
+| `--sin-cascada` | Solo el paquete indicado, sin consultar sus hijos | `consultar 8143 4925 --sin-cascada` |
+| `--sin-replica` | Cargar solo en el data lake; las réplicas se sincronizan después | `consultar 8145 2023-1803 --sin-replica` |
+| `--incluir-fallidos` | Consultar también los núcleos que fallan siempre (por defecto se omiten 7 días) | `consultar 8145 2023-1803 --incluir-fallidos` |
+
+Un núcleo suelto: `.\.venv\Scripts\consumo consultar 8143 4925`
+
+## 4. Réplicas
+
+```powershell
+.\.venv\Scripts\consumo replicar                       # copia a todas las réplicas lo que les falte
+.\.venv\Scripts\consumo replicar --destino local_stage # solo una
+.\.venv\Scripts\consumo verificar                      # ¿réplicas idénticas al data lake?
+```
+
+`replicar` **no consulta a DINARDAP**: copia del data lake a las réplicas solo las versiones que les faltan. Se puede repetir sin riesgo. También repara una réplica que se cayó a mitad de una carga.
+
+`verificar` debe terminar con `✔ local_stage: idéntica al data lake`.
+
+## 5. Cómo leer el resultado
+
+Al final de `consultar` aparece un resumen:
+
+```
+▶ Resumen ...: CON_ERRORES en 751s
+   consultas: 1097 (incl. 6 reintento(s) diferido(s), 6 recuperada(s)) · nuevas versiones: 1 · sin cambios: 1001 · sin filas: 2 · errores: 86 · filas insertadas: 3
+   ritmo: 95.2 consultas/min · latencia media 331 ms · ...
+   ✖ Consultas con error (86): ...
+```
+
+| Estado | Significa | Código de salida |
+|---|---|---|
+| `OK` | Todo respondió y se guardó o no tenía cambios | 0 |
+| `CON_ERRORES` | Hubo errores en algunas consultas, normalmente de la fuente; lo demás se guardó | 1 |
+| `FALLIDA` / `DETENIDA` | No se pudo ejecutar, o se activó el freno de emergencia | 2 |
+
+Errores habituales de DINARDAP:
+
+| Error | Qué es | Qué hace el proceso |
+|---|---|---|
+| Fault **13** «fuente inactiva» / **14** «error inesperado» | Problema del registro en la fuente; suele repetirse | Lo informa y sigue |
+| Fault **05**, error de Java sin código, **filas vacías** | Fallo momentáneo de la fuente | Lo **reintenta una vez** al final, cuando ya pasaron 60 s desde el fallo |
+| Fault **13/14** en **2 ejecuciones seguidas** | El registro está roto en la fuente | En las cascadas **lo omite 7 días** (lo avisa en pantalla y en el resumen como «omitidas por fallo persistente»); después lo vuelve a consultar solo. Sus datos guardados, si los hay, siguen vigentes |
+| Credenciales rechazadas | Usuario o clave mal | **Se detiene de inmediato** (para no bloquear la cuenta) |
+| 5 errores de red/servicio seguidos | DINARDAP caído o saturado | **Freno de emergencia**: se detiene; volver a correr más tarde |
+
+Volver a correr siempre es seguro: lo que no cambió no se duplica.
+
+## 6. Dónde quedan los registros
+
+| Archivo | Contenido |
+|---|---|
+| `logs/consumo_AAAAMMDD.log` | Lo mismo que se ve en pantalla |
+| `logs/procesos_AAAAMM.jsonl` | Una línea por consulta: resultado, tiempos y errores (sirve para auditoría) |
+| `logs/errores/*.xml` | La respuesta cruda de cada error, para reportar a DINARDAP |
+
+Contienen datos de las consultas: no se comparten.
+
+## 7. Recetas
+
+**Primera vez, o después de cambiar el `.env`:**
+```powershell
+.\.venv\Scripts\consumo conexiones
+.\.venv\Scripts\consumo consultar 8145 2023-1803 --limite-cascada 20   # prueba corta
+.\.venv\Scripts\consumo estado
+```
+
+**Carga completa de un evento:**
+```powershell
+.\.venv\Scripts\consumo consultar 8145 <codigo_evento>
+.\.venv\Scripts\consumo verificar
+```
+
+**Volver a consultar para traer cambios** (y completar los núcleos que fallaron): el mismo comando. Solo se guardan las diferencias.
+
+**Una réplica no quedó igual:**
+```powershell
+.\.venv\Scripts\consumo replicar --destino local_stage
+.\.venv\Scripts\consumo verificar
+```
+
+## 8. Otros comandos
+
+| Comando | Para qué |
+|---|---|
+| `consumo paquetes` | Lista los paquetes configurados, sus tablas y la cascada |
+| `consumo ddl` | Imprime el SQL que crea las tablas (el mismo de `sql/001_tablas_sngr.sql`) |
+| `consumo diccionario [--html]` | Imprime el diccionario de datos |
+| `consumo --help` / `consumo consultar --help` | Ayuda de cada comando |

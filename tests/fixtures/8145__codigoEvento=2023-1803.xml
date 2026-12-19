@@ -1,0 +1,16 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+   <soap:Body>
+      <soap:Fault>
+         <faultcode>soap:Server</faultcode>
+         <faultstring>Error al consultar</faultstring>
+         <detail>
+            <ns2:consultarFault xmlns:ns2="http://interoperabilidad.dinardap.gob.ec/interoperador/">
+               <faultCode>14</faultCode>
+               <faultString>14:ERROR INESPERADO[{"type":"https:\/\/tools.ietf.org\/html\/rfc2616#section-10","title":"An error occurred","status":404,"detail":"Not Found"}]</faultString>
+               <faultMessageUser>14:ERROR INESPERADO[{"type":"https:\/\/tools.ietf.org\/html\/rfc2616#section-10","title":"An error occurred","status":404,"detail":"Not Found"}]</faultMessageUser>
+               <timeStamp>2026-12-17 10:34:44</timeStamp>
+            </ns2:consultarFault>
+         </detail>
+      </soap:Fault>
+   </soap:Body>
+</soap:Envelope>

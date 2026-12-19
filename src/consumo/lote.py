@@ -5,7 +5,10 @@ Lo propio del lote:
 - un solo proceso: el ritmo seguro (pausa, tope por minuto) rige para todo el lote, no se reinicia por valor;
 - avance en logs/lote_<archivo>.jsonl (1 línea por valor terminado): relanzar retoma lo pendiente;
 - novedades en logs/lote_<archivo>_novedades.csv (valores con error, fallidos o sin filas) para revisar después;
-- frenos: los de siempre (credenciales, errores de servicio seguidos) + valores fallidos seguidos + tasa de fallas.
+- los errores de la fuente (fault 13/14, HTTP 500 de la institución) se registran y el lote sigue: no frenan;
+- frenos, contando solo errores de SERVICIO (red, HTTP, respuesta vacía, parseo: DINARDAP caído o saturado):
+  credenciales rechazadas → se detiene siempre; errores de servicio seguidos o tasa alta → pausa (desfogue)
+  creciente y sigue, rehaciendo el valor frenado; tras PAUSAS_SEGUIDAS pausas sin un valor limpio, se detiene.
 
 Este módulo no toca la BD ni DINARDAP: recibe una función `procesar(valor) -> dict` (ver cli.cmd_lote).
 """
@@ -15,6 +18,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, time as hora, timedelta
@@ -26,10 +30,18 @@ PENDIENTES = {"DETENIDA", "BD"}           # freno a mitad del valor o la BD fall
 CON_PROBLEMAS = {"CON_ERRORES", "FALLIDA"}
 
 SINCRONIZAR_CADA = 50          # valores entre sincronizaciones de réplicas
-FALLIDOS_SEGUIDOS = 10         # valores seguidos sin ninguna consulta exitosa → la fuente parece caída
-TASA_FALLAS = 0.8              # errores / consultas en la ventana → se detiene (0 = desactivado)
+FALLIDOS_SEGUIDOS = 10         # valores seguidos fallidos por errores de servicio → DINARDAP parece caído
+TASA_FALLAS = 0.8              # errores de servicio / consultas en la ventana → pausa (0 = desactivado)
 VENTANA_VALORES = 20           # valores que mira la tasa de fallas
 MIN_CONSULTAS_TASA = 100       # consultas mínimas en la ventana para juzgar la tasa
+PAUSA_FRENO_SEG = 60           # primera pausa de desfogue; se duplica en cada pausa seguida
+PAUSA_MAX_SEG = 900            # tope de una pausa (15 min)
+PAUSAS_SEGUIDAS = 5            # pausas seguidas sin un valor limpio → se detiene (≈ 31 min de desfogue en total)
+
+
+def errores_de_servicio(r: dict) -> int:
+    """Errores de servicio de un valor (si `procesar` no los informa aparte, se toman todos sus errores)."""
+    return int(r.get("errores_servicio", r.get("errores")) or 0)
 
 
 class DetenerLote(Exception):
@@ -181,6 +193,8 @@ class ResumenLote:
     motivo: str = "COMPLETO"   # COMPLETO | MAX_VALORES | HORA_LIMITE | FRENO | FUENTE | TASA | BD | ERROR | INTERRUMPIDO
     detalle: str = ""
     con_problemas: list[str] = field(default_factory=list)
+    pausas: int = 0
+    pausa_s: float = 0.0
 
     @property
     def detenido(self) -> bool:
@@ -191,15 +205,19 @@ def ejecutar_lote(valores: list[str], procesar, *, al_registrar, al_sincronizar,
                   total: int | None = None, max_valores: int | None = None, hasta: datetime | None = None,
                   sincronizar_cada: int = SINCRONIZAR_CADA, fallidos_seguidos: int = FALLIDOS_SEGUIDOS,
                   tasa_fallas: float = TASA_FALLAS, ventana: int = VENTANA_VALORES,
-                  min_consultas_tasa: int = MIN_CONSULTAS_TASA, ahora=None, reloj=None) -> ResumenLote:
+                  min_consultas_tasa: int = MIN_CONSULTAS_TASA, pausa_freno: float = PAUSA_FRENO_SEG,
+                  pausas_seguidas: int = PAUSAS_SEGUIDAS, al_pausar=None, dormir=None,
+                  ahora=None, reloj=None) -> ResumenLote:
     """Procesa los valores en orden. `procesar(valor)` devuelve un dict con al menos `estado`, `consultas`,
-    `errores` y `filas`; puede lanzar DetenerLote. Ctrl+C detiene tras sincronizar lo hecho."""
-    import time
+    `errores` y `filas` (y `errores_servicio`, `freno_tipo`); puede lanzar DetenerLote.
+    Ctrl+C detiene tras sincronizar lo hecho."""
     ahora = ahora or (lambda: datetime.now().astimezone())
     reloj = reloj or time.monotonic
+    dormir = dormir or time.sleep
     res = ResumenLote(total=total if total is not None else len(valores), pendientes=len(valores))
     reciente: deque[tuple[int, int]] = deque(maxlen=max(1, ventana))
     seguidos = 0
+    pausas = 0          # pausas seguidas sin un valor limpio de errores de servicio
     sin_sincronizar = 0
     inicio = reloj()
 
@@ -209,8 +227,25 @@ def ejecutar_lote(valores: list[str], procesar, *, al_registrar, al_sincronizar,
             al_sincronizar()
             sin_sincronizar = 0
 
+    def pausar(motivo: str) -> bool:
+        """Desfogue creciente. False si ya se agotaron las pausas seguidas (hay que detenerse)."""
+        nonlocal pausas
+        if pausas >= pausas_seguidas:
+            return False
+        pausas += 1
+        espera = min(pausa_freno * 2 ** (pausas - 1), PAUSA_MAX_SEG)
+        sincronizar()   # lo hecho queda en las réplicas antes de esperar
+        if al_pausar:
+            al_pausar(motivo, espera, pausas, pausas_seguidas)
+        dormir(espera)
+        res.pausas += 1
+        res.pausa_s += espera
+        return True
+
     try:
-        for i, valor in enumerate(valores, 1):
+        i = 0
+        while i < len(valores):
+            valor = valores[i]
             if max_valores is not None and res.procesados >= max_valores:
                 res.motivo, res.detalle = "MAX_VALORES", f"se alcanzó --max-codigos {max_valores}"
                 break
@@ -227,9 +262,15 @@ def ejecutar_lote(valores: list[str], procesar, *, al_registrar, al_sincronizar,
                 break
             r = {"valor": valor, **r}
             al_registrar(r)
-            res.procesados += 1
             sin_sincronizar += 1
             estado = r.get("estado", "?")
+            servicio = errores_de_servicio(r)
+            if estado == "DETENIDA" and r.get("freno_tipo") != "AUTENTICACION":
+                # DINARDAP caído o saturado: desfogar y rehacer el mismo valor (lo ya guardado sale SIN CAMBIOS)
+                if pausar(f"freno de servicio en {valor}: {r.get('freno') or ''}"):
+                    continue
+            res.procesados += 1
+            i += 1
             res.por_estado[estado] = res.por_estado.get(estado, 0) + 1
             res.consultas += int(r.get("consultas") or 0)
             res.filas += int(r.get("filas") or 0)
@@ -243,27 +284,36 @@ def ejecutar_lote(valores: list[str], procesar, *, al_registrar, al_sincronizar,
                 al_avanzar(i, len(valores), r, transcurrido / res.procesados * restantes)
 
             if estado == "DETENIDA":
-                res.motivo, res.detalle = "FRENO", r.get("freno") or "freno de emergencia del proceso"
+                res.motivo = "FRENO"
+                res.detalle = r.get("freno") or "freno de emergencia del proceso"
+                if r.get("freno_tipo") != "AUTENTICACION":
+                    res.detalle += f" Ya se hicieron {pausas} pausa(s) seguidas de desfogue sin mejora."
                 break
             if estado == "BD":
                 res.motivo = "BD"
                 res.detalle = (f"{valor}: no se pudo guardar en el data lake (ver el error arriba). Se detiene: "
                                "en producción no se sigue con la BD fallando. El valor queda pendiente.")
                 break
-            seguidos = seguidos + 1 if estado == "FALLIDA" else 0
+            # los errores de la fuente (fault 13/14...) no cuentan: solo los de servicio
+            seguidos = seguidos + 1 if (estado == "FALLIDA" and servicio) else 0
             if fallidos_seguidos and seguidos >= fallidos_seguidos:
                 res.motivo = "FUENTE"
-                res.detalle = (f"{seguidos} valores seguidos sin ninguna consulta exitosa: la fuente parece caída. "
-                               "Relanzar más tarde; lo hecho queda.")
+                res.detalle = (f"{seguidos} valores seguidos fallidos por errores de servicio: DINARDAP parece "
+                               "caído. Relanzar más tarde; lo hecho queda.")
                 break
-            reciente.append((int(r.get("errores") or 0), int(r.get("consultas") or 0)))
+            if servicio == 0:
+                pausas = 0
+            reciente.append((servicio, int(r.get("consultas") or 0)))
             err, cons = sum(e for e, _ in reciente), sum(c for _, c in reciente)
             if tasa_fallas and cons >= min_consultas_tasa and err / cons >= tasa_fallas:
-                res.motivo = "TASA"
-                res.detalle = (f"{err} de {cons} consultas con error en los últimos {len(reciente)} valores "
-                               f"({err / cons:.0%} ≥ {tasa_fallas:.0%}): se detiene para no insistir. "
-                               "Revisar logs/errores y relanzar más tarde.")
-                break
+                texto = (f"{err} de {cons} consultas con error de servicio en los últimos {len(reciente)} valores "
+                         f"({err / cons:.0%} ≥ {tasa_fallas:.0%})")
+                reciente.clear()
+                if not pausar(texto):
+                    res.motivo = "TASA"
+                    res.detalle = (f"{texto} tras {pausas} pausa(s) seguidas de desfogue: se detiene para no "
+                                   "insistir. Relanzar más tarde; lo hecho queda.")
+                    break
             if sincronizar_cada and sin_sincronizar >= sincronizar_cada:
                 sincronizar()
     except KeyboardInterrupt:

@@ -120,7 +120,9 @@ Un núcleo suelto: `.\.venv\Scripts\consumo consultar 8143 4925`
 - **Retomar**: cada código terminado queda en `logs/lote_<archivo>.jsonl`. Si se corta (Ctrl+C, apagón, freno), relanzar el mismo comando sigue con lo pendiente. El código que estaba en curso se rehace; lo ya guardado sale "SIN CAMBIOS".
 - **Novedades**: `logs/lote_<archivo>_novedades.csv` (para Excel) lista los códigos con errores, fallidos o con consultas sin filas, con el detalle de cada error.
 - **Réplicas**: se sincronizan cada 50 códigos (`--sincronizar-cada`) y al final. Si una réplica falla, el lote sigue y se avisa; luego `consumo replicar`.
-- **Se detiene solo** (lo hecho queda guardado y sincronizado) si: DINARDAP rechaza las credenciales; hay 5 errores de servicio seguidos (cuentan aunque crucen de un código a otro); 10 códigos seguidos sin ninguna consulta buena (la fuente parece caída); el 80 % o más de las consultas de los últimos 20 códigos fallan (con al menos 100 consultas); o el data lake no puede guardar. Una conexión perdida al data lake se reintenta una vez antes de detener.
+- **Errores de la fuente no lo detienen**: fault 13/14 o el HTTP 500 de la institución quedan en logs y novedades, y el lote sigue con lo demás. Tampoco se omiten por "fallo persistente": cada corrida vuelve a intentar todo lo que falló (la espera de 7 días solo aplica a `consultar`).
+- **DINARDAP caído o saturado → pausa y sigue**: con 5 errores de servicio seguidos (red, HTTP, respuesta vacía; cuentan aunque crucen de un código a otro), o con el 80 % de errores de servicio en los últimos 20 códigos, el lote hace una **pausa de desfogue** de 60 s (`RITMO_PAUSA_FRENO_SEG`), luego 2, 4, 8 y 15 min si sigue mal, y rehace el código frenado (lo ya guardado sale "SIN CAMBIOS"). Un código limpio reinicia la cuenta.
+- **Se detiene solo** (lo hecho queda guardado y sincronizado) si: DINARDAP rechaza las credenciales; tras 5 pausas seguidas sin mejora (≈ 31 min); 10 códigos seguidos fallidos por errores de servicio; o el data lake no puede guardar. Una conexión perdida al data lake se reintenta una vez antes de detener.
 - **Mientras corre**, `consultar`, `lote` y `replicar` en otra ventana se niegan ("Hay otra ejecución de consumo en curso") sin tocar nada; `estado` y `verificar` sí funcionan (solo leen).
 - **Tiempo aproximado**: `(2 × códigos + núcleos totales) / 120` minutos.
 
@@ -161,7 +163,7 @@ Errores habituales de DINARDAP:
 | Fault **05**, error de Java sin código, **filas vacías** | Fallo momentáneo de la fuente | Lo **reintenta una vez** al final, cuando ya pasaron 60 s desde el fallo |
 | Fault **13/14** en **2 ejecuciones seguidas** | El registro está roto en la fuente | En las cascadas **lo omite 7 días** (lo avisa en pantalla y en el resumen como «omitidas por fallo persistente»); después lo vuelve a consultar solo. Sus datos guardados, si los hay, siguen vigentes |
 | Credenciales rechazadas | Usuario o clave mal | **Se detiene de inmediato** (para no bloquear la cuenta) |
-| 5 errores de red/servicio seguidos | DINARDAP caído o saturado | **Freno de emergencia**: se detiene; volver a correr más tarde |
+| 5 errores de red/servicio seguidos | DINARDAP caído o saturado | **Freno de emergencia**: `consultar` se detiene (volver a correr más tarde); `lote` hace una pausa creciente (60 s, 2, 4, 8, 15 min) y sigue solo |
 
 Volver a correr siempre es seguro: lo que no cambió no se duplica.
 

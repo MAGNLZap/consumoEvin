@@ -21,7 +21,7 @@ from consumo import repositorio as repo
 from consumo.config import RAIZ, Config, ErrorConfig, Paquete, cargar_config
 from consumo.consola import Consola
 from consumo.modelo import ddl
-from consumo.proceso import FrenoEmergencia, Proceso
+from consumo.proceso import TIPOS_DE_SERVICIO, FrenoEmergencia, Proceso
 from consumo.ritmo import TransporteProtegido
 from consumo.soap import ErrorConsulta, TransporteHttp, TransporteSimulado, consultar, estructura_xml, explicar
 
@@ -352,18 +352,19 @@ def _correr(cfg: Config, c: Consola, t, canon, paq: Paquete, params: dict[str, s
     p = Proceso(cfg, c, t, canon, id_ejec, cascada=not sin_cascada, limite_cascada=limite_cascada,
                 freno_errores=cfg.ritmo.freno_errores, omitir=omitir)
     p.errores_seguidos = errores_seguidos   # en un lote, los errores de servicio seguidos cruzan de un valor al otro
-    frenado = None
+    frenado = freno_tipo = None
     try:
         p.ejecutar(paq, params)
         p.reintentar_pendientes(cfg.ritmo.espera_diferida_seg)
     except FrenoEmergencia as e:
-        frenado = str(e)
+        frenado, freno_tipo = str(e), e.tipo
         c.titulo("FRENO DE EMERGENCIA")
         c.error(frenado, 1)
     k = p.cont
     estado = ("DETENIDA" if frenado else
               "OK" if k.errores == 0 else ("CON_ERRORES" if k.exitosas else "FALLIDA"))
-    return {"id": id_ejec, "p": p, "estado": estado, "frenado": frenado, "t0": t0, "previo": previo, "extra": extra}
+    return {"id": id_ejec, "p": p, "estado": estado, "frenado": frenado, "freno_tipo": freno_tipo, "t0": t0,
+            "previo": previo, "extra": extra}
 
 
 def _resumir(c: Consola, t, r: dict, espejos_ok: bool | None) -> dict:
@@ -485,8 +486,9 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
     t = _transporte(cfg, c)
     canon = _canon(cfg, c)
     repo.tomar_candado(canon)
-    omitir = _omitir_fallidos(cfg, a.sin_cascada, a.incluir_fallidos)
-    _aviso_omitir(cfg, c, omitir)
+    # El lote no omite los fallos persistentes: en cada corrida se vuelve a intentar todo lo que falló
+    # (como --incluir-fallidos). La lista de fallidos queda como registro en logs/ y en novedades.
+    omitir = None
     c.evento({"ejecucion": id_lote, "evento": "LOTE_INICIO", "paquete": paq.codigo, "archivo": str(archivo),
               "valores": len(valores), "por_hacer": len(por_hacer), "max_codigos": a.max_codigos,
               "hasta": hasta.isoformat() if hasta else None, "reintentar_errores": a.reintentar_errores,
@@ -514,14 +516,18 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
                     limite_cascada=a.limite_cascada, omitir=omitir, mostrar_omitir=False,
                     errores_seguidos=estado_lote["errores_seguidos"], extra={"lote": id_lote})
         fin = _resumir(c, t, r, espejos_ok=None)
-        estado_lote["errores_seguidos"] = r["p"].errores_seguidos
         estado = r["estado"]
+        # tras un freno, el lote desfoga y rehace el valor: el conteo de errores seguidos empieza de cero
+        estado_lote["errores_seguidos"] = 0 if estado == "DETENIDA" else r["p"].errores_seguidos
         if any(d.endswith(": BD") for d in r["p"].cont.errores_detalle) and estado != "DETENIDA":
             estado = "BD"   # algo no se pudo guardar: queda pendiente y se rehace al relanzar
+        servicio = sum(1 for d in fin["errores_detalle"]
+                       if d.rsplit(": ", 1)[-1].split(" ")[0] in TIPOS_DE_SERVICIO)
         return {"estado": estado, "ejecucion": r["id"], "consultas": fin["consultas"], "nuevas": fin["nuevas"],
                 "sin_cambios": fin["sin_cambios"], "sin_filas": fin["sin_filas"], "errores": fin["errores"],
-                "filas": fin["filas"], "errores_detalle": fin["errores_detalle"], "duracion_s": fin["duracion_s"],
-                "freno": fin["freno"], "lote": id_lote}
+                "errores_servicio": servicio, "filas": fin["filas"], "errores_detalle": fin["errores_detalle"],
+                "duracion_s": fin["duracion_s"], "freno": fin["freno"], "freno_tipo": r["freno_tipo"],
+                "lote": id_lote}
 
     replicas = {"ok": True}
 
@@ -550,11 +556,18 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
                  f"{r['consultas']} consultas · {r['duracion_s']:.0f}s · faltan ~{lt.duracion(faltan_s)} "
                  f"(fin ~{fin_aprox:%d/%m %H:%M})")
 
+    def al_pausar(motivo: str, espera: float, n: int, maximo: int) -> None:
+        reanuda = datetime.now() + timedelta(seconds=espera)
+        c.titulo(f"Pausa de desfogue {n}/{maximo}: {lt.duracion(espera)} (sigue ~{reanuda:%H:%M:%S})")
+        c.aviso(f"{motivo.strip()}", 1)
+        c.info("DINARDAP parece caído o saturado: se espera y se sigue solo (Ctrl+C para parar; relanzar retoma).", 1)
+        c.evento({"ejecucion": id_lote, "evento": "LOTE_PAUSA", "pausa": n, "espera_s": espera, "motivo": motivo})
+
     t0 = time.perf_counter()
     res = lt.ejecutar_lote(
         por_hacer, procesar, al_registrar=lambda reg: lt.registrar(avance, reg), al_sincronizar=sincronizar,
-        al_avanzar=al_avanzar, total=total_archivo, max_valores=a.max_codigos, hasta=hasta,
-        sincronizar_cada=a.sincronizar_cada)
+        al_avanzar=al_avanzar, al_pausar=al_pausar, total=total_archivo, max_valores=a.max_codigos, hasta=hasta,
+        sincronizar_cada=a.sincronizar_cada, pausa_freno=cfg.ritmo.pausa_freno_seg)
     dur = time.perf_counter() - t0
     ruta_nov, n_nov = _novedades(c, avance, valores)
     quedan = len(lt.pendientes(valores, lt.leer_avance(avance)))
@@ -562,6 +575,8 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
     c.titulo(f"Fin del lote {id_lote}: {res.motivo} · {res.procesados} valor(es) en {lt.duracion(dur)}")
     c.info(" · ".join(f"{k.lower()}: {v}" for k, v in sorted(res.por_estado.items())) or "ningún valor procesado", 1)
     c.info(f"consultas: {res.consultas} · filas insertadas: {res.filas}", 1)
+    if res.pausas:
+        c.aviso(f"pausas de desfogue por DINARDAP caído/saturado: {res.pausas} ({lt.duracion(res.pausa_s)})", 1)
     if res.detalle:
         (c.error if res.detenido else c.aviso)(res.detalle, 1)
     if res.con_problemas:
@@ -578,6 +593,7 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
     c.evento({"ejecucion": id_lote, "evento": "LOTE_FIN", "motivo": res.motivo, "detalle": res.detalle,
               "procesados": res.procesados, "por_estado": res.por_estado, "consultas": res.consultas,
               "filas": res.filas, "duracion_s": round(dur, 1), "quedan": quedan, "replicas_ok": replicas["ok"],
+              "pausas": res.pausas, "pausa_s": res.pausa_s,
               "con_problemas": res.con_problemas})
     try:
         estado_lote["canon"].close()
@@ -748,7 +764,7 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--limite-cascada", type=int, help="máximo de consultas hijas por paso de cascada")
     s.add_argument("--sin-replica", action="store_true", help="no sincronizar réplicas")
     s.add_argument("--incluir-fallidos", action="store_true",
-                   help="consultar también lo que falla siempre (fault 13/14); por defecto se omite unos días")
+                   help="sin efecto: el lote siempre vuelve a intentar lo que falló (se acepta por compatibilidad)")
 
     s = sub.add_parser("replicar", help="sincroniza réplicas manualmente (reintento; también repara huecos)")
     s.add_argument("--destino", help="solo esta réplica (por defecto todas)")

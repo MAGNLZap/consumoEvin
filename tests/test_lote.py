@@ -130,11 +130,39 @@ def test_max_valores_y_hora_limite():
     assert res.motivo == "HORA_LIMITE" and [r["valor"] for r in reg] == ["A"]
 
 
-def test_freno_del_proceso_detiene_el_lote_y_el_valor_queda_pendiente(tmp_path):
-    res, reg, sync = correr(list("ABC"), {"B": {"estado": "DETENIDA", "freno": "credenciales", "consultas": 1}})
+def test_credenciales_rechazadas_detienen_el_lote_y_el_valor_queda_pendiente(tmp_path):
+    res, reg, sync = correr(list("ABC"), {"B": {"estado": "DETENIDA", "freno": "credenciales", "consultas": 1,
+                                                "freno_tipo": "AUTENTICACION"}}, dormir=lambda s: 1 / 0)
     assert res.motivo == "FRENO" and res.detenido and [r["valor"] for r in reg] == ["A", "B"]
-    assert sync == [1]   # lo hecho se sincroniza aunque se detenga
+    assert sync == [1] and res.pausas == 0   # lo hecho se sincroniza; con credenciales malas nunca se pausa
     assert lt.pendientes(list("ABC"), {r["valor"]: r for r in reg}) == ["B", "C"]
+
+
+def test_freno_de_servicio_desfoga_rehace_el_valor_y_sigue():
+    intentos, esperas, avisos = [], [], []
+    detenida = {"estado": "DETENIDA", "freno": "5 errores de servicio", "consultas": 5, "errores": 5,
+                "errores_servicio": 5, "freno_tipo": "SERVICIO"}
+
+    def procesar(v):
+        intentos.append(v)
+        return detenida if intentos.count(v) <= 2 and v == "B" else {"estado": "OK", "consultas": 2, "errores": 0}
+
+    res = lt.ejecutar_lote(list("ABC"), procesar, al_registrar=lambda r: None, al_sincronizar=lambda: None,
+                           al_pausar=lambda *a: avisos.append(a), dormir=esperas.append, pausa_freno=60)
+    assert intentos == ["A", "B", "B", "B", "C"] and res.motivo == "COMPLETO" and res.procesados == 3
+    assert esperas == [60, 120] and res.pausas == 2 and res.pausa_s == 180 and len(avisos) == 2
+    assert res.por_estado == {"OK": 3}
+
+
+def test_freno_de_servicio_sin_mejora_se_detiene_tras_las_pausas_seguidas():
+    detenida = {"estado": "DETENIDA", "freno": "red caída", "consultas": 5, "errores": 5, "errores_servicio": 5}
+    esperas = []
+    res, reg, _ = correr(list("AB"), {"A": detenida}, dormir=esperas.append, pausa_freno=60, pausas_seguidas=3)
+    assert res.motivo == "FRENO" and res.detenido and esperas == [60, 120, 240] and len(reg) == 4
+    assert lt.pendientes(list("AB"), {r["valor"]: r for r in reg}) == ["A", "B"]
+    largo = []
+    correr(list("A"), {"A": detenida}, dormir=largo.append, pausa_freno=600, pausas_seguidas=3)
+    assert largo == [600, 900, 900]   # tope de 15 min por pausa
 
 
 def test_error_de_bd_detiene_de_inmediato():
@@ -149,13 +177,29 @@ def test_fallidos_seguidos_detienen_pero_uno_bueno_reinicia_la_cuenta():
     assert res.motivo == "COMPLETO"
     res, reg, _ = correr(list("ABCD"), {v: f for v in "ABCD"}, fallidos_seguidos=3, tasa_fallas=0)
     assert res.motivo == "FUENTE" and len(reg) == 3
+    # fallidos solo por errores de la fuente (fault 14, 500 de la institución): no frenan
+    fuente = {"estado": "FALLIDA", "consultas": 2, "errores": 2, "errores_servicio": 0}
+    res, reg, _ = correr(list("ABCD"), {v: fuente for v in "ABCD"}, fallidos_seguidos=3)
+    assert res.motivo == "COMPLETO" and len(reg) == 4
 
 
-def test_tasa_de_fallas_en_la_ventana():
-    mucho = {"estado": "CON_ERRORES", "consultas": 60, "errores": 55}
-    res, reg, _ = correr(list("ABC"), {v: mucho for v in "ABC"}, tasa_fallas=0.8, min_consultas_tasa=100)
-    assert res.motivo == "TASA" and len(reg) == 2   # el 2.º valor junta 120 consultas con 92 % de error
-    poco = {"estado": "CON_ERRORES", "consultas": 60, "errores": 20}
+def test_errores_de_la_fuente_no_frenan_por_tasa():
+    # el caso real del 19-12: 91 % de los 8143 con fault 14 / HTTP 500 de la SNGR
+    fuente = {"estado": "CON_ERRORES", "consultas": 60, "errores": 55, "errores_servicio": 0}
+    res, reg, _ = correr(list("ABCDE"), {v: fuente for v in "ABCDE"}, dormir=lambda s: 1 / 0)
+    assert res.motivo == "COMPLETO" and len(reg) == 5 and res.pausas == 0
+
+
+def test_tasa_de_errores_de_servicio_desfoga_y_sigue_o_se_detiene():
+    mucho = {"estado": "CON_ERRORES", "consultas": 60, "errores": 55, "errores_servicio": 55}
+    esperas = []
+    res, reg, _ = correr(list("ABCD"), {v: mucho for v in "ABCD"}, tasa_fallas=0.8, min_consultas_tasa=100,
+                         dormir=esperas.append, pausa_freno=60)
+    assert res.motivo == "COMPLETO" and len(reg) == 4 and esperas == [60, 120]   # tras B y tras D (ventana limpia)
+    res, reg, _ = correr(list("ABC"), {v: mucho for v in "ABC"}, tasa_fallas=0.8, min_consultas_tasa=100,
+                         pausas_seguidas=0)
+    assert res.motivo == "TASA" and res.detenido and len(reg) == 2
+    poco = {"estado": "CON_ERRORES", "consultas": 60, "errores": 20, "errores_servicio": 20}
     res, _, _ = correr(list("ABC"), {v: poco for v in "ABC"}, tasa_fallas=0.8, min_consultas_tasa=100)
     assert res.motivo == "COMPLETO"
 
@@ -272,17 +316,30 @@ def test_consultar_y_lote_comparten_datos(entorno, capsys):
     assert fin["nuevas"] == 0 and fin["sin_cambios"] == 4   # lo cargado con consultar no se duplica
 
 
-def test_errores_de_servicio_seguidos_cruzan_valores_y_frenan_el_lote(entorno, capsys):
+def test_errores_de_servicio_seguidos_cruzan_valores_frenan_desfogan_y_siguen(entorno, monkeypatch, capsys):
+    esperas = []
+    monkeypatch.setattr(lt.time, "sleep", esperas.append)
     arch = entorno["tmp"] / "c.txt"
-    # sin fixture → error de red simulado en 8145 y 8144: 2 por valor; el freno (5) salta en el 3.er valor
+    # sin fixture → error de red simulado en 8145 y 8144: 2 por valor; el freno (5) salta en el 3.er valor,
+    # se desfoga 60 s y se rehace 2099-0003 con el conteo en cero (2 errores: no frena); luego carga 2023-1803
     arch.write_text("2099-0001\n2099-0002\n2099-0003\n2023-1803\n", encoding="utf-8")
-    assert lanzar(entorno, "lote", str(arch)) == cli.FALLIDA
+    assert lanzar(entorno, "lote", str(arch)) == cli.CON_ERRORES
     salida = capsys.readouterr().out
-    assert "FRENO DE EMERGENCIA" in salida and "Fin del lote" in salida and ": FRENO" in salida
+    assert "FRENO DE EMERGENCIA" in salida and "Pausa de desfogue 1/5" in salida and ": COMPLETO" in salida
+    assert esperas == [60.0]
     av = lt.leer_avance(lt.ruta_avance(entorno["cfg"].dir_logs, arch))
-    assert av["2099-0003"]["estado"] == "DETENIDA" and "2023-1803" not in av
-    assert lt.pendientes(lt.leer_valores(arch), av) == ["2099-0003", "2023-1803"]
-    assert not entorno["guardado"]
+    assert av["2099-0003"]["estado"] == "FALLIDA" and av["2099-0003"]["errores_servicio"] == 2
+    assert av["2023-1803"]["estado"] == "CON_ERRORES" and len(entorno["guardado"]) == 4
+    assert any(x.get("evento") == "LOTE_PAUSA" for x in eventos(entorno))
+
+
+def test_lote_no_omite_los_fallidos_persistentes(entorno, capsys):
+    arch = entorno["tmp"] / "c.txt"
+    arch.write_text("2023-1803\n", encoding="utf-8")
+    for _ in range(3):   # el núcleo 9999 falla con fault 13 en cada corrida: el lote lo vuelve a intentar siempre
+        lanzar(entorno, "lote", str(arch), "--reintentar-errores")
+    salida = capsys.readouterr().out
+    assert salida.count("nucleoFamiliarId=9999)") == 3 and "se omiten" not in salida
 
 
 def test_conexion_perdida_se_reconecta_y_retoma_el_candado(entorno, capsys):

@@ -26,6 +26,7 @@ class Ritmo:
     espera_reintento_seg: tuple[float, ...] = (5.0, 20.0)
     freno_errores: int = 5
     espera_diferida_seg: float = 60.0   # antes de la única pasada extra para fallos momentáneos (05, INCOMPLETA)
+    pausa_freno_seg: float = 60.0       # lote: primera pausa de desfogue tras un freno de servicio (se duplica)
 
 
 class TransporteProtegido:

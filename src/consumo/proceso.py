@@ -18,7 +18,13 @@ from consumo.soap import ErrorConsulta, Respuesta, consultar, explicar
 
 
 class FrenoEmergencia(Exception):
-    """Se detiene la ejecución para no insistir contra un servicio caído o unas credenciales malas."""
+    """Se detiene la ejecución para no insistir contra un servicio caído o unas credenciales malas.
+
+    tipo: "AUTENTICACION" (no se reintenta nunca) o "SERVICIO" (un lote puede desfogar y seguir)."""
+
+    def __init__(self, mensaje: str, tipo: str = "SERVICIO"):
+        super().__init__(mensaje)
+        self.tipo = tipo
 
 
 # Errores que indican problema del servicio o del acceso (no del dato): cuentan para el freno.
@@ -269,7 +275,8 @@ class Proceso:
         if e.tipo == "AUTENTICACION":
             raise FrenoEmergencia(
                 "DINARDAP rechazó las credenciales. Se detiene de inmediato: insistir con credenciales "
-                "inválidas es lo que suele bloquear la cuenta. Revisar DINARDAP_USUARIO / DINARDAP_CLAVE.")
+                "inválidas es lo que suele bloquear la cuenta. Revisar DINARDAP_USUARIO / DINARDAP_CLAVE.",
+                tipo="AUTENTICACION")
         if e.tipo in TIPOS_DE_SERVICIO:
             self.errores_seguidos += 1
             if self.errores_seguidos >= self.freno_errores:

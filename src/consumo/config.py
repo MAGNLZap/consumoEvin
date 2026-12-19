@@ -227,12 +227,13 @@ def _ritmo(e) -> Ritmo:
             reintentos=int(e("RITMO_REINTENTOS", "2")),
             freno_errores=int(e("RITMO_FRENO_ERRORES", "5")),
             espera_diferida_seg=float(e("RITMO_ESPERA_DIFERIDA_SEG", "60")),
+            pausa_freno_seg=float(e("RITMO_PAUSA_FRENO_SEG", "60")),
         )
     except ValueError as ex:
         raise ErrorConfig(f"Valor inválido en RITMO_PAUSA_SEG / RITMO_MAX_POR_MIN / RITMO_REINTENTOS / "
-                          f"RITMO_FRENO_ERRORES / RITMO_ESPERA_DIFERIDA_SEG: {ex}") from ex
+                          f"RITMO_FRENO_ERRORES / RITMO_ESPERA_DIFERIDA_SEG / RITMO_PAUSA_FRENO_SEG: {ex}") from ex
     if (r.pausa_seg < 0.1 or r.max_por_minuto < 1 or r.max_por_minuto > 300 or r.freno_errores < 1
-            or r.espera_diferida_seg < 10):
+            or r.espera_diferida_seg < 10 or r.pausa_freno_seg < 10):
         raise ErrorConfig("Ritmo fuera de rango seguro: RITMO_PAUSA_SEG >= 0.1, 1 <= RITMO_MAX_POR_MIN <= 300, "
-                          "RITMO_FRENO_ERRORES >= 1, RITMO_ESPERA_DIFERIDA_SEG >= 10.")
+                          "RITMO_FRENO_ERRORES >= 1, RITMO_ESPERA_DIFERIDA_SEG >= 10, RITMO_PAUSA_FRENO_SEG >= 10.")
     return r

@@ -76,7 +76,8 @@ No se conocen los límites del servicio y no se prueban a la fuerza. Por defecto
 | Freno: errores de servicio seguidos que detienen la ejecución | 5 | `RITMO_FRENO_ERRORES` |
 | Credenciales rechazadas | detiene al primer intento | — |
 | Reintento diferido: fallos momentáneos (fault 05, filas sin campos) se vuelven a consultar **una vez** al final, cuando cada uno lleva 60 s desde que falló (solo se espera lo que falte) | 60 s | `RITMO_ESPERA_DIFERIDA_SEG` (mín. 10) |
-| Fallos persistentes: en las cascadas se omite lo que falló con fault 13/14 en sus **2** últimas ejecuciones, durante **7** días desde su último intento (luego se vuelve a consultar solo) | 2 · 7 días | `OMITIR_FALLIDOS_EJECUCIONES`, `OMITIR_FALLIDOS_DIAS` (0 desactiva); `--incluir-fallidos` |
+| Fallos persistentes (`consultar`): en las cascadas se omite lo que falló con fault 13/14 en sus **2** últimas ejecuciones, durante **7** días desde su último intento (luego se vuelve a consultar solo). `lote` nunca omite | 2 · 7 días | `OMITIR_FALLIDOS_EJECUCIONES`, `OMITIR_FALLIDOS_DIAS` (0 desactiva); `--incluir-fallidos` |
+| `lote`: tras un freno de servicio, pausa de desfogue y sigue (se duplica en cada pausa seguida, tope 15 min; 5 pausas sin mejora → se detiene). Los errores de la fuente (fault 13/14, HTTP 500 de la institución) no frenan el lote | 60 s | `RITMO_PAUSA_FRENO_SEG` (mín. 10) |
 
 Los faults 13/14 de un id concreto no se reintentan ni activan el freno (son del dato); si se repiten, se omiten unos días (menos carga para DINARDAP: en el evento 2023-1803 eran 86 consultas de ≈3 s cada una). Omitir no toca los datos guardados. Una respuesta con filas sin campos es error `INCOMPLETA`: no se guarda. El resumen de cada ejecución muestra consultas/min, latencia media, p95 y máximo; con eso se afinan los valores.
 

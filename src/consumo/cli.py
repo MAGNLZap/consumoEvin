@@ -336,7 +336,7 @@ def _aviso_omitir(cfg: Config, c: Consola, omitir: dict) -> None:
 
 def _correr(cfg: Config, c: Consola, t, canon, paq: Paquete, params: dict[str, str], *, sin_cascada: bool,
             limite_cascada: int | None, omitir: dict | None, mostrar_omitir: bool = True,
-            errores_seguidos: int = 0, extra: dict | None = None) -> dict:
+            errores_seguidos: int = 0, extra: dict | None = None, saltar: dict | None = None) -> dict:
     """Una ejecución de `consultar` (sin réplicas ni cierre): consulta + cascada + reintento diferido.
 
     Devuelve lo necesario para el resumen. La usan `consultar` (una vez) y `lote` (una vez por valor)."""
@@ -350,7 +350,7 @@ def _correr(cfg: Config, c: Consola, t, canon, paq: Paquete, params: dict[str, s
     if mostrar_omitir:
         _aviso_omitir(cfg, c, omitir)
     p = Proceso(cfg, c, t, canon, id_ejec, cascada=not sin_cascada, limite_cascada=limite_cascada,
-                freno_errores=cfg.ritmo.freno_errores, omitir=omitir)
+                freno_errores=cfg.ritmo.freno_errores, omitir=omitir, saltar=saltar)
     p.errores_seguidos = errores_seguidos   # en un lote, los errores de servicio seguidos cruzan de un valor al otro
     frenado = freno_tipo = None
     try:
@@ -383,6 +383,8 @@ def _resumir(c: Consola, t, r: dict, espejos_ok: bool | None) -> dict:
     if p.omitidas:
         c.aviso(f"omitidas por fallo persistente: {len(p.omitidas)} (no se consultaron; sus datos guardados, si los hay, "
                 "siguen vigentes; detalle en logs/procesos_*.jsonl)", 1)
+    if p.saltadas:
+        c.info(f"no repetidas (ya respondidas hace poco): {p.saltadas}", 1)
     ritmo = {}
     activo = dur - p.espera_diferida_s   # el ritmo se mide sin la espera del reintento diferido
     if k.latencias_ms and activo > 0:
@@ -406,7 +408,7 @@ def _resumir(c: Consola, t, r: dict, espejos_ok: bool | None) -> dict:
            "recuperadas": k.recuperadas, "consultas": total, "reintentos_diferidos": p.reintentos_diferidos,
            "espera_diferida_s": p.espera_diferida_s, "filas": k.filas,
            "replicas_ok": espejos_ok, "errores_detalle": k.errores_detalle, "freno": frenado,
-           "omitidas": p.omitidas, **ritmo, **r["extra"]}
+           "omitidas": p.omitidas, "saltadas": p.saltadas, **ritmo, **r["extra"]}
     c.evento(fin)
     return fin
 
@@ -489,6 +491,12 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
     # El lote no omite los fallos persistentes: en cada corrida se vuelve a intentar todo lo que falló
     # (como --incluir-fallidos). La lista de fallidos queda como registro en logs/ y en novedades.
     omitir = None
+    # Al relanzar no se repite lo que ya respondió hace poco (p. ej. el evento grande que quedó a medias).
+    saltar = {} if a.sin_cascada else fallidos.respondidas_recientes(
+        cfg.dir_logs, a.saltar_horas, incluir_faults=not a.reintentar_errores)
+    if saltar:
+        c.info(f"{len(saltar)} consulta(s) de cascada respondidas en las últimas {a.saltar_horas:g} h no se repiten "
+               f"(--saltar-horas 0 para repetirlas).", 1)
     c.evento({"ejecucion": id_lote, "evento": "LOTE_INICIO", "paquete": paq.codigo, "archivo": str(archivo),
               "valores": len(valores), "por_hacer": len(por_hacer), "max_codigos": a.max_codigos,
               "hasta": hasta.isoformat() if hasta else None, "reintentar_errores": a.reintentar_errores,
@@ -514,7 +522,7 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
             reconectar()
         r = _correr(cfg, c, t, estado_lote["canon"], paq, {parametro: valor}, sin_cascada=a.sin_cascada,
                     limite_cascada=a.limite_cascada, omitir=omitir, mostrar_omitir=False,
-                    errores_seguidos=estado_lote["errores_seguidos"], extra={"lote": id_lote})
+                    errores_seguidos=estado_lote["errores_seguidos"], extra={"lote": id_lote}, saltar=saltar)
         fin = _resumir(c, t, r, espejos_ok=None)
         estado = r["estado"]
         # tras un freno, el lote desfoga y rehace el valor: el conteo de errores seguidos empieza de cero
@@ -765,6 +773,9 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--sin-replica", action="store_true", help="no sincronizar réplicas")
     s.add_argument("--incluir-fallidos", action="store_true",
                    help="sin efecto: el lote siempre vuelve a intentar lo que falló (se acepta por compatibilidad)")
+    s.add_argument("--saltar-horas", type=float, default=lt.SALTAR_HORAS,
+                   help=f"no repetir consultas de cascada respondidas en las últimas N horas (def. {lt.SALTAR_HORAS:g};"
+                        " 0 = repetir todo). Con --reintentar-errores, los fault 13/14 sí se repiten")
 
     s = sub.add_parser("replicar", help="sincroniza réplicas manualmente (reintento; también repara huecos)")
     s.add_argument("--destino", help="solo esta réplica (por defecto todas)")

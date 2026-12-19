@@ -42,7 +42,7 @@ Cambiar el modelo = editar `paquetes.toml` → regenerar → el usuario aplica e
 | `modelo.py` | Metadata, conversión de tipos (lo que no convierte → NULL + aviso; original en `raw_data`), DDL |
 | `repositorio.py` | Guardar versión si cambió (COPY, lock por clave), candado global de ejecución |
 | `ritmo.py` | Transporte protegido: pausa, tope/min, reintentos de red/saturación |
-| `fallidos.py` | Lee `logs/procesos_*.jsonl` y lista las consultas con fault 13/14 persistente que la cascada omite unos días |
+| `fallidos.py` | Lee `logs/procesos_*.jsonl`: consultas con fault 13/14 persistente que `consultar` omite unos días, y consultas de cascada respondidas hace poco que `lote` no repite al relanzar (`--saltar-horas`, def. 12) |
 | `proceso.py` | Orquestación + cascada + freno de emergencia + eventos JSONL |
 | `espejo.py` | Réplicas: sync por diferencia de conjuntos (clave, version) con COPY; huella para verificar |
 | `explorar.py` | Sin BD: prueba códigos candidatos de un paquete de un parámetro (8145), distingue "no existe" de falla, acumula en `logs/exploracion_<paq>.jsonl` + `.csv` |

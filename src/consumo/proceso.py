@@ -78,10 +78,12 @@ def valores_cascada(c, parametros: dict[str, str], resp: Respuesta) -> tuple[lis
 class Proceso:
     def __init__(self, cfg: Config, consola: Consola, transporte, canon, id_ejecucion: str,
                  cascada: bool, limite_cascada: int | None, freno_errores: int = 5,
-                 omitir: dict | None = None, reloj=time.monotonic):
+                 omitir: dict | None = None, saltar: dict | None = None, reloj=time.monotonic):
         self.freno_errores = freno_errores
         self.omitir = omitir or {}          # clave -> desde cuándo se vuelve a consultar (fallo persistente)
         self.omitidas: list[str] = []
+        self.saltar = saltar or {}          # lote: clave -> None (respondió bien hace poco) | fault 13/14 reciente
+        self.saltadas = 0
         self.reloj = reloj
         self.errores_seguidos = 0
         self.cfg, self.c, self.t, self.canon = cfg, consola, transporte, canon
@@ -235,6 +237,22 @@ class Proceso:
                     self.c.aviso(f"Cascada → {hijo.codigo}: se omiten {len(fuera)} consulta(s) que fallaron con "
                                  f"fault 13/14 en sus últimas ejecuciones (se vuelven a consultar desde "
                                  f"{hasta:%Y-%m-%d}, o antes con --incluir-fallidos).", nivel + 1)
+            if c.desde_campo and self.saltar:   # lote relanzado: lo respondido hace poco no se repite
+                claves = {v: clave_consulta(hijo.codigo, {c.parametro: v}) for v in valores}
+                ya = [v for v in valores if claves[v] in self.saltar]
+                if ya:
+                    valores = [v for v in valores if claves[v] not in self.saltar]
+                    self.saltadas += len(ya)
+                    con_fault = 0
+                    for v in ya:
+                        fault = self.saltar[claves[v]]
+                        if fault is not None:   # sigue contando como error: el valor queda con su novedad
+                            con_fault += 1
+                            self.cont.errores += 1
+                            self.cont.errores_detalle.append(f"{claves[v]}: FAULT {fault} (reciente, no se repitió)")
+                    self.c.aviso(f"Cascada → {hijo.codigo}: {len(ya)} consulta(s) ya respondidas hace poco no se "
+                                 f"repiten ({len(ya) - con_fault} guardadas en el data lake, {con_fault} con fault "
+                                 f"13/14 que siguen contando como error).", nivel + 1)
             if self.limite is not None and len(valores) > self.limite:
                 self.c.aviso(f"Cascada → {hijo.codigo}: {len(valores)} valores, se limitan a "
                              f"{self.limite} (--limite-cascada).", nivel + 1)

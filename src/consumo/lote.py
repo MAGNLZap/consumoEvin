@@ -36,7 +36,8 @@ VENTANA_VALORES = 20           # valores que mira la tasa de fallas
 MIN_CONSULTAS_TASA = 100       # consultas mínimas en la ventana para juzgar la tasa
 PAUSA_FRENO_SEG = 60           # primera pausa de desfogue; se duplica en cada pausa seguida
 PAUSA_MAX_SEG = 900            # tope de una pausa (15 min)
-PAUSAS_SEGUIDAS = 5            # pausas seguidas sin un valor limpio → se detiene (≈ 31 min de desfogue en total)
+SALTAR_HORAS = 12             # al relanzar, no repetir consultas de cascada respondidas en estas últimas horas
+PAUSAS_SEGUIDAS = 5           # pausas seguidas sin un valor limpio → se detiene (≈ 31 min de desfogue en total)
 
 
 def errores_de_servicio(r: dict) -> int:

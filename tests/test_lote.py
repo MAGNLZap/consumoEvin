@@ -311,9 +311,30 @@ def test_consultar_y_lote_comparten_datos(entorno, capsys):
     assert fin["replicas_ok"] is True and "lote" not in fin and fin["nuevas"] == 4
     arch = entorno["tmp"] / "c.txt"
     arch.write_text("2023-1803\n", encoding="utf-8")
-    lanzar(entorno, "lote", str(arch))
+    lanzar(entorno, "lote", str(arch), "--saltar-horas", "0")
     fin = [x for x in eventos(entorno) if x.get("evento") == "FIN"][-1]
     assert fin["nuevas"] == 0 and fin["sin_cambios"] == 4   # lo cargado con consultar no se duplica
+
+
+def test_relanzar_no_repite_lo_respondido_hace_poco(entorno, capsys):
+    # el evento quedó a medias (o se cargó a mano): sus miembros ya respondieron hace un momento
+    assert lanzar(entorno, "consultar", "8145", "2023-1803") == cli.CON_ERRORES
+    capsys.readouterr()
+    arch = entorno["tmp"] / "c.txt"
+    arch.write_text("2023-1803\n", encoding="utf-8")
+    assert lanzar(entorno, "lote", str(arch)) == cli.CON_ERRORES
+    salida = capsys.readouterr().out
+    # solo se repiten 8145 y 8144; los 3 núcleos (2 guardados + 9999 con fault 13) no se vuelven a pedir
+    assert "nucleoFamiliarId=9999)" not in salida and "ya respondidas hace poco no se repiten" in salida
+    fin = [x for x in eventos(entorno) if x.get("evento") == "FIN"][-1]
+    assert fin["consultas"] == 2 and fin["saltadas"] == 3
+    av = lt.leer_avance(lt.ruta_avance(entorno["cfg"].dir_logs, arch))
+    # el fault saltado sigue contando: el código queda con su novedad
+    assert av["2023-1803"]["estado"] == "CON_ERRORES" and av["2023-1803"]["errores"] == 1
+    assert any("nucleoFamiliarId=9999: FAULT 13 (reciente" in d for d in av["2023-1803"]["errores_detalle"])
+    # con --reintentar-errores el fault sí se repite (lo guardado no)
+    lanzar(entorno, "lote", str(arch), "--reintentar-errores")
+    assert "nucleoFamiliarId=9999)" in capsys.readouterr().out
 
 
 def test_errores_de_servicio_seguidos_cruzan_valores_frenan_desfogan_y_siguen(entorno, monkeypatch, capsys):

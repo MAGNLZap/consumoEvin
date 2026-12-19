@@ -27,6 +27,16 @@ def test_leer_valores_txt_csv_encabezado_repetidos(tmp_path):
     assert lt.leer_valores(f) == ["2026-18575", "2026-09400", "2026-01600"]
 
 
+def test_leer_valores_txt_pasa_todo_tal_cual(tmp_path):
+    f = tmp_path / "c.txt"
+    f.write_text("Código de Evento\n2026-19626\nCAP-ESMERALDAS\n2026 - 18765\n.\nPRUEBA, uno\n2026-19626\n",
+                 encoding="utf-8")
+    assert lt.leer_valores(f) == ["2026-19626", "CAP-ESMERALDAS", "2026 - 18765", ".", "PRUEBA, uno"]
+    g = tmp_path / "d.txt"
+    g.write_text("reultilizar\n2026-1\n", encoding="utf-8")   # sin encabezado con dígitos: la 1.ª sin dígitos se toma
+    assert lt.leer_valores(g) == ["2026-1"]                      # como encabezado (documentado)
+
+
 def test_leer_valores_utf16_de_excel(tmp_path):
     f = tmp_path / "c.txt"
     f.write_bytes("codigo\r\n2026-18575\r\n2026-09400\r\n".encode("utf-16"))

@@ -39,10 +39,13 @@ class DetenerLote(Exception):
 # --------------------------------------------------------------------------- archivo de valores
 
 def leer_valores(ruta: Path) -> list[str]:
-    """Valores de un .txt (uno por línea) o .csv (primera columna; separador , ; o tabulador).
+    """Valores de un .txt (la línea entera) o .csv (primera columna; separador , ; o tabulador), tal cual vienen.
 
-    Ignora líneas vacías, comentarios (#) y encabezados (sin ningún dígito). Quita repetidos sin cambiar el orden.
+    Solo ignora líneas vacías, comentarios (#) y la primera línea si no tiene ningún dígito (encabezado, p. ej.
+    "codigo"). Los valores raros (sin dígitos, con espacios internos, etc.) se envían igual: si la fuente los
+    rechaza, el error queda en logs y en novedades. Quita repetidos sin cambiar el orden.
     """
+    es_csv = ruta.suffix.lower() == ".csv"
     if not ruta.exists():
         raise FileNotFoundError(f"No existe el archivo de valores: {ruta}")
     crudo = ruta.read_bytes()
@@ -51,14 +54,19 @@ def leer_valores(ruta: Path) -> list[str]:
     else:
         texto = crudo.decode("utf-8-sig", errors="replace")
     vistos: dict[str, None] = {}
+    primera = True
     for linea in texto.splitlines():
         linea = linea.strip()
         if not linea or linea.startswith("#"):
             continue
-        valor = re.split(r"[;,\t]", linea, maxsplit=1)[0].strip().strip('"').strip()
-        if not valor or not re.search(r"\d", valor):
-            continue
-        vistos.setdefault(valor, None)
+        valor = re.split(r"[;,\t]", linea, maxsplit=1)[0] if es_csv else linea
+        valor = valor.strip().strip('"').strip()
+        if primera:
+            primera = False
+            if not re.search(r"\d", valor):
+                continue   # encabezado
+        if valor:
+            vistos.setdefault(valor, None)
     return list(vistos)
 
 

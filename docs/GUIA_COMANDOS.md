@@ -113,7 +113,7 @@ Un núcleo suelto: `.\.venv\Scripts\consumo consultar 8143 4925`
 .\.venv\Scripts\consumo lote codigos.txt --reintentar-errores   # repasa los que terminaron con errores
 ```
 
-- **Archivo**: un código por línea (`.txt`), o un `.csv` del que se toma la primera columna. Se ignoran líneas vacías, `#` y encabezados; los repetidos se cargan una vez. Sirve copiar la columna del Excel al Bloc de notas.
+- **Archivo**: un código por línea (`.txt`, la línea entera), o un `.csv` del que se toma la primera columna. Los valores se envían **tal cual** (también los de formato raro: si la fuente los rechaza, queda en logs y novedades). Solo se ignoran líneas vacías, las que empiezan con `#` y la primera línea si no tiene números (encabezado). Los repetidos se cargan una vez. Sirve copiar la columna del Excel al Bloc de notas.
 - **Cada código** se carga exactamente como `consultar` (misma cascada, mismas tablas, mismos registros en `logs/procesos_*.jsonl`, con el campo `lote`). Lo cargado a mano el lote lo ve como "SIN CAMBIOS", y al revés.
 - **Un solo proceso**: el ritmo seguro (pausa y tope de 120/min) rige para todo el lote, no se reinicia en cada código.
 - **Avance**: después de cada código, una barra `[████░░░░] 37/1540 (2 %) · ✔ 2026-09430 OK · 24 consultas · 9s · faltan ~3 h 10 min (fin ~20/12 04:30)`.

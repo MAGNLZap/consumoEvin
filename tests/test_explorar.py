@@ -135,6 +135,44 @@ def test_csv_una_fila_por_codigo_con_campos_del_evento(tmp_path):
     assert fila["tipoEvento"] == "Sismo"
 
 
+def _ev(codigo, fecha, id_):
+    return {"codigo": codigo, "resultado": "EXISTE", "fecha_candidata": None,
+            "datos": {"idEvento": id_, "fechaOcurrencia": f"{fecha}T00:00:00+00:00", "tipoEvento": "Inundación"}}
+
+
+def test_lee_log_de_versiones_anteriores_y_nuevas(tmp_path):
+    ruta = tmp_path / "exploracion_8145.jsonl"
+    lineas = [
+        # versión 1: NO_EXISTE con mensaje y fecha_candidata null
+        {"ts": "t", "paquete": 8145, "codigo": "2023-1802", "fecha_candidata": None, "resultado": "NO_EXISTE",
+         "duracion_ms": 291, "error_tipo": "FAULT", "fault_code": "14", "mensaje": "14:... No existe evento ..."},
+        # versión 2: NO_EXISTE corto
+        {"ts": "t", "paquete": 8145, "codigo": "2023-1804", "resultado": "NO_EXISTE", "duracion_ms": 300},
+        _ev("2023-1803", "2023-03-18", "102"),
+    ]
+    ruta.write_text("\n".join(json.dumps(x) for x in lineas) + "\n{cortada", encoding="utf-8")
+    regs = ex.leer(ruta)
+    assert ex.ya_resueltos(regs) == {"2023-1802", "2023-1804", "2023-1803"}
+    s = ex.resumen(regs)
+    assert s["conteo"] == {"NO_EXISTE": 2, "EXISTE": 1}
+    assert ex.exportar_csv(regs, tmp_path / "x.csv") == 3
+
+
+def test_analisis_por_anio_ritmo_orden_y_tramos():
+    ultimo = ex.ultimo_por_codigo(
+        [_ev("2023-1401", "2023-03-15", "128"), _ev("2023-1803", "2023-03-18", "102"),
+         _ev("2023-2012", "2023-03-30", "110")]
+        + [{"codigo": f"2023-{n:04d}", "resultado": "NO_EXISTE"} for n in range(1804, 1830)]
+        + [{"codigo": f"2023-{n:04d}", "resultado": "NO_EXISTE"} for n in range(2101, 2113)]   # 12 seguidos: no es tramo
+        + [{"codigo": "2023-1900", "resultado": "ERROR"}, {"codigo": "2023-1803-1", "resultado": "NO_EXISTE"}])
+    (a,) = ex.analisis_por_anio(ultimo)
+    assert a["anio"] == 2023 and a["probados"] == 41 and a["pendientes"] == 1
+    assert a["tramos_completos"] == [(1803, 1829)]
+    assert [e["numero"] for e in a["eventos"]] == [1401, 1803, 2012]
+    assert a["eventos"][1]["dias"] == 3 and a["eventos"][1]["por_dia"] == 134.0
+    assert a["en_orden"] == 2 and a["pares"] == 2
+
+
 def test_resumen_toma_el_resultado_definitivo(tmp_path):
     regs = [{"codigo": "A", "resultado": "ERROR"}, {"codigo": "A", "resultado": "NO_EXISTE"},
             {"codigo": "B", "resultado": "NO_EXISTE"}, {"codigo": "B", "resultado": "ERROR"}]

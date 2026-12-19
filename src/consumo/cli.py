@@ -185,13 +185,35 @@ def _mostrar_resumen(c: Consola, ruta, r: dict) -> None:
     c.info(f"{r['codigos']} códigos distintos en {r['consultas']} consultas · "
            + " · ".join(f"{k.lower()}: {v}" for k, v in sorted(r["conteo"].items())), 1)
     if r["comparables"]:
-        c.info(f"Hipótesis de formato: la fecha de ocurrencia coincide con la fecha del código en "
-               f"{r['coinciden']} de {r['comparables']} evento(s) encontrados por fecha.", 1)
+        c.tenue(f"Código con forma de fecha: la fecha de ocurrencia coincide en {r['coinciden']} de "
+                f"{r['comparables']} evento(s) hallados por fecha.", 1)
+
+    for a in r["por_anio"]:
+        rango = f" (del {a['minimo']:04d} al {a['maximo']:04d})" if a["probados"] else ""
+        tasa = f" · {len(a['eventos']) / a['probados'] * 100:.1f} % de lo probado" if a["probados"] else ""
+        c.info(f"{a['anio']}: {a['probados']} números probados{rango} · eventos: {len(a['eventos'])}{tasa}"
+               + (f" · {a['pendientes']} con error, se reintentan" if a["pendientes"] else ""), 1)
+        if a["tramos_completos"]:
+            c.tenue("tramos completos: " + ", ".join(f"{x:04d}–{y:04d}" for x, y in a["tramos_completos"]), 2)
+        for e in a["eventos"]:
+            ritmo = ""
+            if "dias" in e:
+                ritmo = f"  +{e['dias']} d" if e["dias"] >= 0 else f"  {e['dias']} d ⚠ fecha anterior"
+                if e.get("por_dia"):
+                    ritmo += f", {e['por_dia']} códigos/día"
+            c.ok(f"{e['codigo']}  {e['fecha'] or 's/f'}  id {e['id'] or ''}{ritmo}  · {e['tipo'] or ''} · {e['lugar']} · "
+                 f"núcleos {e['nucleos'] or ''} · {(e['descripcion'] or '')[:60]}", 2)
+        if a["pares"]:
+            c.tenue(f"orden: el número crece con la fecha en {a['en_orden']} de {a['pares']} pares de eventos", 2)
+
+    otros = [e for e in r["encontrados"] if not expl.numero(e["codigo"])]
     if not r["encontrados"]:
         c.tenue("Ningún evento encontrado todavía.", 1)
         return
-    c.info(f"Eventos encontrados ({len(r['encontrados'])}):", 1)
-    for e in r["encontrados"]:
+    if not otros:
+        return
+    c.info(f"Eventos con códigos de otro formato ({len(otros)}):", 1)
+    for e in otros:
         d = e.get("datos", {})
         lugar = " / ".join(x for x in (d.get("provincia"), d.get("canton")) if x)
         c.ok(f"{e['codigo']:<14} id {d.get('idEvento', ''):<5} {(d.get('fechaOcurrencia') or '')[:10]}  "

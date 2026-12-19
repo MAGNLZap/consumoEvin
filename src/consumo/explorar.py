@@ -14,6 +14,7 @@ acumula en logs/exploracion_<paquete>.jsonl para analizar después cómo se cons
 from __future__ import annotations
 
 import json
+import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -112,7 +113,7 @@ def leer(ruta: Path) -> list[dict]:
 
 
 def ya_resueltos(registros: list[dict]) -> set[str]:
-    return {r["codigo"] for r in registros if r.get("resultado") in DEFINITIVOS}
+    return {r["codigo"] for r in registros if r.get("codigo") and r.get("resultado") in DEFINITIVOS}
 
 
 def _anotar(ruta: Path, registro: dict) -> None:
@@ -200,10 +201,34 @@ def explorar(transporte, paquete: int, parametro: str, candidatos: list[Candidat
 
 # --------------------------------------------------------------------------- análisis del archivo
 
+_CODIGO_NUM = re.compile(r"^(\d{4})-(\d{1,5})$")
+
+
+def numero(codigo: str) -> tuple[int, int] | None:
+    """'2026-0201' → (2026, 201); None si el código no es AAAA-número (sufijos, letras…)."""
+    m = _CODIGO_NUM.match(codigo or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def tramos(numeros: list[int]) -> list[tuple[int, int]]:
+    """Números ordenados → tramos consecutivos [(desde, hasta), …]."""
+    res: list[tuple[int, int]] = []
+    for n in numeros:
+        if res and n == res[-1][1] + 1:
+            res[-1] = (res[-1][0], n)
+        else:
+            res.append((n, n))
+    return res
+
+
 def ultimo_por_codigo(registros: list[dict]) -> dict[str, dict]:
-    """Un registro por código: el último definitivo (existe/no existe); si no hay, el último intento."""
+    """Un registro por código: el último definitivo (existe/no existe); si no hay, el último intento.
+
+    Tolera todas las versiones del archivo (registros con o sin mensaje/fecha_candidata) y salta líneas sin código."""
     ultimo: dict[str, dict] = {}
     for r in registros:
+        if not r.get("codigo") or not r.get("resultado"):
+            continue
         previo = ultimo.get(r["codigo"])
         if previo is None or previo.get("resultado") not in DEFINITIVOS or r.get("resultado") in DEFINITIVOS:
             ultimo[r["codigo"]] = r
@@ -212,7 +237,7 @@ def ultimo_por_codigo(registros: list[dict]) -> dict[str, dict]:
 
 COLUMNAS_CSV = ["codigo", "resultado", "fecha_candidata", "fecha_coincide", "ts", "duracion_ms", "fault_code",
                 "mensaje", "idEvento", "codigoEvento", "fechaOcurrencia", "tipoEvento", "estadoEvento",
-                "provincia", "canton", "parroquia", "totalNucleos", "descripcion"]
+                "provincia", "canton", "parroquia", "totalNucleos", "descripcion", "anio", "numero"]
 
 
 def exportar_csv(registros: list[dict], ruta: Path) -> int:
@@ -220,16 +245,21 @@ def exportar_csv(registros: list[dict], ruta: Path) -> int:
 
     Se regenera completa desde el JSONL, que es el que manda."""
     import csv
-    filas = sorted(ultimo_por_codigo(registros).values(), key=lambda r: (r.get("fecha_candidata") or "", r["codigo"]))
+    filas = sorted(ultimo_por_codigo(registros).values(),
+                   key=lambda r: (numero(r["codigo"]) or (9999, 0), r["codigo"]))
     ruta.parent.mkdir(parents=True, exist_ok=True)
     with ruta.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f, delimiter=";")
         w.writerow(COLUMNAS_CSV)
         for r in filas:
             d = r.get("datos") or {}
+            an = numero(r["codigo"])
             fila = []
             for k in COLUMNAS_CSV:
-                v = r.get(k) if k in r else d.get(k)
+                if k in ("anio", "numero"):
+                    v = (an[0] if k == "anio" else an[1]) if an else None
+                else:
+                    v = r.get(k) if k in r else d.get(k)
                 fila.append({True: "sí", False: "no", None: ""}.get(v, v) if isinstance(v, (bool, type(None))) else v)
             w.writerow(fila)
     return len(filas)
@@ -245,4 +275,52 @@ def resumen(registros: list[dict]) -> dict:
                          key=lambda r: (r.get("datos", {}).get("fechaOcurrencia") or "", r["codigo"]))
     con_fecha = [r for r in encontrados if "fecha_coincide" in r]
     return {"codigos": len(ultimo), "consultas": len(registros), "conteo": conteo, "encontrados": encontrados,
-            "coinciden": sum(1 for r in con_fecha if r["fecha_coincide"]), "comparables": len(con_fecha)}
+            "coinciden": sum(1 for r in con_fecha if r["fecha_coincide"]), "comparables": len(con_fecha),
+            "por_anio": analisis_por_anio(ultimo)}
+
+
+def _fecha_de(r: dict) -> date | None:
+    f = _fecha_iso((r.get("datos") or {}).get("fechaOcurrencia"))
+    try:
+        return date.fromisoformat(f) if f else None
+    except ValueError:
+        return None
+
+
+def analisis_por_anio(ultimo: dict[str, dict]) -> list[dict]:
+    """Por año del código: cobertura probada, eventos ordenados por número, ritmo entre eventos y orden por fecha.
+
+    Sirve para estimar en qué tramo de números cae una fecha (el código es un correlativo anual)."""
+    anios: dict[int, dict] = {}
+    for r in ultimo.values():
+        an = numero(r["codigo"])
+        if not an:
+            continue
+        a = anios.setdefault(an[0], {"anio": an[0], "probados": [], "pendientes": 0, "eventos": []})
+        if r["resultado"] in DEFINITIVOS:
+            a["probados"].append(an[1])
+        else:
+            a["pendientes"] += 1
+        if r["resultado"] == EXISTE:
+            d = r.get("datos") or {}
+            a["eventos"].append({"codigo": r["codigo"], "numero": an[1], "fecha": _fecha_de(r),
+                                 "id": d.get("idEvento"), "tipo": d.get("tipoEvento"),
+                                 "lugar": " / ".join(x for x in (d.get("provincia"), d.get("canton")) if x),
+                                 "nucleos": d.get("totalNucleos"), "descripcion": d.get("descripcion")})
+    salida = []
+    for a in sorted(anios.values(), key=lambda x: x["anio"]):
+        nums = sorted(set(a["probados"]))
+        evs = sorted(a["eventos"], key=lambda e: e["numero"])
+        en_orden = pares = 0
+        for previo, e in zip(evs, evs[1:]):
+            if previo["fecha"] and e["fecha"]:
+                pares += 1
+                dias = (e["fecha"] - previo["fecha"]).days
+                en_orden += dias >= 0
+                e["dias"] = dias
+                e["por_dia"] = round((e["numero"] - previo["numero"]) / dias, 1) if dias > 0 else None
+        salida.append({"anio": a["anio"], "probados": len(nums), "pendientes": a["pendientes"],
+                       "minimo": nums[0] if nums else None, "maximo": nums[-1] if nums else None,
+                       "tramos_completos": [t for t in tramos(nums) if t[1] - t[0] + 1 >= 20],
+                       "eventos": evs, "en_orden": en_orden, "pares": pares})
+    return salida

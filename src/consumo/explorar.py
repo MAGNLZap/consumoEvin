@@ -64,6 +64,19 @@ def candidatos_por_fechas(desde: date, hasta: date, formato: str = FORMATO_DEFEC
     return [Candidato((desde + timedelta(d)).strftime(formato), desde + timedelta(d)) for d in range(dias)]
 
 
+def candidatos_por_serie(patron: str, inicio: int, fin: int) -> list[Candidato]:
+    """Códigos correlativos: patron con un hueco numérico, ej. '2026-{:04d}' → 2026-0001, 2026-0002…"""
+    if fin < inicio:
+        raise ValueError(f"--serie: el fin ({fin}) es menor que el inicio ({inicio}).")
+    try:
+        prueba = patron.format(inicio)
+    except (IndexError, KeyError, ValueError) as e:
+        raise ValueError(f"--serie: patrón inválido '{patron}' (usar un hueco como {{:04d}} o {{}}): {e}") from None
+    if prueba == patron:
+        raise ValueError(f"--serie: el patrón '{patron}' no tiene hueco para el número (ej. 2026-{{:04d}}).")
+    return [Candidato(patron.format(n)) for n in range(inicio, fin + 1)]
+
+
 def rango_anio(anio: int, hoy: date) -> tuple[date, date]:
     """Todo el año, sin pasar de hoy (no hay eventos futuros)."""
     return date(anio, 1, 1), min(date(anio, 12, 31), hoy)
@@ -140,7 +153,9 @@ def explorar(transporte, paquete: int, parametro: str, candidatos: list[Candidat
             break
         t0 = time.perf_counter()
         registro: dict = {"ts": reloj().astimezone().isoformat(timespec="seconds"), "paquete": paquete,
-                          "codigo": c.codigo, "fecha_candidata": c.fecha.isoformat() if c.fecha else None}
+                          "codigo": c.codigo}
+        if c.fecha:
+            registro["fecha_candidata"] = c.fecha.isoformat()
         try:
             resp = consultar(transporte, paquete, {parametro: c.codigo})
             registro["duracion_ms"] = resp.duracion_ms
@@ -156,11 +171,11 @@ def explorar(transporte, paquete: int, parametro: str, candidatos: list[Candidat
             seguidos = 0
         except ErrorConsulta as e:
             tipo = clasificar_error(e)
-            registro.update(resultado=tipo, duracion_ms=e.duracion_ms, error_tipo=e.tipo,
-                            fault_code=e.fault_code, mensaje=e.mensaje)
+            registro.update(resultado=tipo, duracion_ms=e.duracion_ms)
             if tipo == NO_EXISTE:
-                seguidos = 0
+                seguidos = 0                  # registro corto: el mensaje es siempre el mismo
             else:
+                registro.update(error_tipo=e.tipo, fault_code=e.fault_code, mensaje=e.mensaje)
                 al_error_xml(c.codigo, e.xml)
                 seguidos += 1
         registro.setdefault("duracion_ms", int((time.perf_counter() - t0) * 1000))

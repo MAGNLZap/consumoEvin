@@ -54,6 +54,7 @@ No hay un servicio que liste los eventos: el 8145 solo responde a un código exa
 ```powershell
 .\.venv\Scripts\consumo explorar 8145 --desde 2026-01-01 --hasta 2026-01-31        # un mes (31 consultas)
 .\.venv\Scripts\consumo explorar 8145 --anio 2026 --max 100                        # el año, de 100 en 100
+.\.venv\Scripts\consumo explorar 8145 --serie 2026-{:04d} 1 200                    # correlativos 2026-0001 … 2026-0200
 .\.venv\Scripts\consumo explorar 8145 --codigos 2026-0102-1 2026-0102-2            # códigos exactos
 .\.venv\Scripts\consumo explorar 8145 --resumen                                    # ver lo acumulado, sin consultar
 ```

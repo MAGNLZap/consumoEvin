@@ -39,6 +39,22 @@ def test_candidatos_por_fechas_formato_dia_mes():
     assert cs[1].fecha == date(2023, 3, 18)
 
 
+def test_candidatos_por_serie():
+    assert [c.codigo for c in ex.candidatos_por_serie("2026-{:04d}", 1, 3)] == ["2026-0001", "2026-0002", "2026-0003"]
+    assert [c.codigo for c in ex.candidatos_por_serie("2026-{}", 9, 10)] == ["2026-9", "2026-10"]
+    import pytest
+    with pytest.raises(ValueError):
+        ex.candidatos_por_serie("2026-0001", 1, 2)      # sin hueco
+    with pytest.raises(ValueError):
+        ex.candidatos_por_serie("2026-{:04d}", 5, 1)
+
+
+def test_no_existe_se_anota_corto(tmp_path):
+    _, ruta = _correr(tmp_path, Falso(), [ex.Candidato("2026-0001")])
+    reg = json.loads(ruta.read_text(encoding="utf-8"))
+    assert reg["resultado"] == "NO_EXISTE" and "mensaje" not in reg and "fecha_candidata" not in reg
+
+
 def test_rango_anio_no_pasa_de_hoy():
     assert ex.rango_anio(2026, date(2026, 12, 19)) == (date(2026, 1, 1), date(2026, 12, 19))
     assert ex.rango_anio(2025, date(2026, 12, 19)) == (date(2025, 1, 1), date(2025, 12, 31))

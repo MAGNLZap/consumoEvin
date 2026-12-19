@@ -212,6 +212,12 @@ def cmd_explorar(cfg: Config, c: Consola, a) -> int:
         return OK
 
     candidatos = [expl.Candidato(x.strip()) for x in a.codigos or [] if x.strip()]
+    if a.serie:
+        patron, inicio, fin = a.serie
+        try:
+            candidatos += expl.candidatos_por_serie(patron, int(inicio), int(fin))
+        except ValueError as e:
+            raise ErrorConfig(str(e)) from e
     hoy = datetime.now().date()
     if a.anio or a.desde or a.hasta:
         if a.anio:
@@ -227,7 +233,7 @@ def cmd_explorar(cfg: Config, c: Consola, a) -> int:
         except ValueError as e:
             raise ErrorConfig(str(e)) from e
     if not candidatos:
-        raise ErrorConfig("No hay códigos que probar: usar --anio, --desde/--hasta o --codigos.\n"
+        raise ErrorConfig("No hay códigos que probar: usar --anio, --desde/--hasta, --serie o --codigos.\n"
                           f"Ejemplo: consumo explorar {paq.codigo} --desde 2026-01-01 --hasta 2026-01-31")
     if a.max < 1:
         raise ErrorConfig("--max debe ser 1 o más.")
@@ -487,6 +493,8 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--formato", default=expl.FORMATO_DEFECTO,
                    help="cómo se arma el código desde la fecha (strftime; def. %%Y-%%d%%m → 2023-1803)")
     s.add_argument("--codigos", nargs="+", metavar="CODIGO", help="códigos exactos a probar")
+    s.add_argument("--serie", nargs=3, metavar=("PATRON", "INICIO", "FIN"),
+                   help="códigos correlativos, ej. --serie 2026-{:04d} 1 200 → 2026-0001 … 2026-0200")
     s.add_argument("--max", type=int, default=expl.MAX_DEFECTO,
                    help=f"máximo de consultas en esta ejecución (def. {expl.MAX_DEFECTO}); relanzar continúa")
     s.add_argument("--errores-seguidos", type=int, default=expl.ERRORES_SEGUIDOS_DEFECTO,

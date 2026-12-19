@@ -68,12 +68,17 @@ def sincronizar(canon: psycopg.Connection, destino: str, dsn: str, paquetes: lis
 
 
 def huella(conn: psycopg.Connection, paquetes: list[Paquete]) -> dict[str, tuple]:
-    """Por tabla: (filas, cargas, md5 de clave|versión|hash de todas las cargas)."""
+    """Por tabla: (filas, cargas, md5 de clave|versión|hash de todas las cargas).
+
+    El orden del md5 usa COLLATE "C" (byte a byte): así no depende de la intercalación de cada servidor.
+    Sin eso, un data lake en es_EC/en_US y una réplica en otra intercalación ordenan distinto claves de texto
+    como '2026-18017' y '2026-18017R' y la huella difiere aunque los datos sean idénticos."""
     salida = {}
     for p in paquetes:
         if not p.tabla:
             continue
-        e = " || '|' || ".join(f"{c}::text" for c in columnas_clave(p)) + " || '|' || version || '|' || content_hash"
+        e = ("(" + " || '|' || ".join(f"{c}::text" for c in columnas_clave(p))
+             + " || '|' || version || '|' || content_hash) COLLATE \"C\"")
         salida[nombre_tabla(p)] = tuple(conn.execute(
             f"""SELECT count(*), count(DISTINCT ({', '.join(columnas_clave(p))}, version)),
                        md5(coalesce(string_agg(DISTINCT {e}, ',' ORDER BY {e}), ''))

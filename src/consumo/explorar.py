@@ -64,17 +64,21 @@ def candidatos_por_fechas(desde: date, hasta: date, formato: str = FORMATO_DEFEC
     return [Candidato((desde + timedelta(d)).strftime(formato), desde + timedelta(d)) for d in range(dias)]
 
 
-def candidatos_por_serie(patron: str, inicio: int, fin: int) -> list[Candidato]:
-    """Códigos correlativos: patron con un hueco numérico, ej. '2026-{:04d}' → 2026-0001, 2026-0002…"""
+def candidatos_por_serie(patron: str, inicio: int, fin: int, paso: int = 1) -> list[Candidato]:
+    """Códigos correlativos: patron con un hueco numérico, ej. '2026-{:04d}' → 2026-0001, 2026-0002…
+
+    Con paso > 1 se muestrea (1 de cada `paso`) para ubicar tramos con eventos usando pocas consultas."""
     if fin < inicio:
         raise ValueError(f"--serie: el fin ({fin}) es menor que el inicio ({inicio}).")
+    if paso < 1:
+        raise ValueError("--paso debe ser 1 o más.")
     try:
         prueba = patron.format(inicio)
     except (IndexError, KeyError, ValueError) as e:
         raise ValueError(f"--serie: patrón inválido '{patron}' (usar un hueco como {{:04d}} o {{}}): {e}") from None
     if prueba == patron:
         raise ValueError(f"--serie: el patrón '{patron}' no tiene hueco para el número (ej. 2026-{{:04d}}).")
-    return [Candidato(patron.format(n)) for n in range(inicio, fin + 1)]
+    return [Candidato(patron.format(n)) for n in range(inicio, fin + 1, paso)]
 
 
 def rango_anio(anio: int, hoy: date) -> tuple[date, date]:

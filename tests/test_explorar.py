@@ -42,6 +42,8 @@ def test_candidatos_por_fechas_formato_dia_mes():
 def test_candidatos_por_serie():
     assert [c.codigo for c in ex.candidatos_por_serie("2026-{:04d}", 1, 3)] == ["2026-0001", "2026-0002", "2026-0003"]
     assert [c.codigo for c in ex.candidatos_por_serie("2026-{}", 9, 10)] == ["2026-9", "2026-10"]
+    assert [c.codigo for c in ex.candidatos_por_serie("2026-{:04d}", 2500, 2530, 10)] == \
+        ["2026-2500", "2026-2510", "2026-2520", "2026-2530"]
     import pytest
     with pytest.raises(ValueError):
         ex.candidatos_por_serie("2026-0001", 1, 2)      # sin hueco

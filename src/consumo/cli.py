@@ -215,7 +215,7 @@ def cmd_explorar(cfg: Config, c: Consola, a) -> int:
     if a.serie:
         patron, inicio, fin = a.serie
         try:
-            candidatos += expl.candidatos_por_serie(patron, int(inicio), int(fin))
+            candidatos += expl.candidatos_por_serie(patron, int(inicio), int(fin), a.paso)
         except ValueError as e:
             raise ErrorConfig(str(e)) from e
     hoy = datetime.now().date()
@@ -495,6 +495,8 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--codigos", nargs="+", metavar="CODIGO", help="códigos exactos a probar")
     s.add_argument("--serie", nargs=3, metavar=("PATRON", "INICIO", "FIN"),
                    help="códigos correlativos, ej. --serie 2026-{:04d} 1 200 → 2026-0001 … 2026-0200")
+    s.add_argument("--paso", type=int, default=1,
+                   help="con --serie: probar 1 de cada N números (muestreo para ubicar tramos; def. 1 = todos)")
     s.add_argument("--max", type=int, default=expl.MAX_DEFECTO,
                    help=f"máximo de consultas en esta ejecución (def. {expl.MAX_DEFECTO}); relanzar continúa")
     s.add_argument("--errores-seguidos", type=int, default=expl.ERRORES_SEGUIDOS_DEFECTO,

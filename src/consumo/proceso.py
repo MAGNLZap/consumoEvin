@@ -6,6 +6,7 @@ La metadata del proceso (qué se consultó, resultado, tiempos, errores) va a co
 from __future__ import annotations
 
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -35,6 +36,16 @@ def es_momentaneo(e: ErrorConsulta) -> bool:
     """Fallos de la fuente que se resuelven solos minutos después (observado el 18-12-2026):
     fault 05, fault sin código (error interno de DINARDAP, p. ej. java.lang.ClassCastException) y filas vacías."""
     return (e.tipo == "FAULT" and e.fault_code in ("05", None)) or e.tipo == "INCOMPLETA"
+
+
+def _esperar_futuro(fut):
+    """fut.result() en tramos cortos: así Ctrl+C se atiende enseguida también en Windows."""
+    from concurrent.futures import TimeoutError as Agotado
+    while True:
+        try:
+            return fut.result(timeout=0.5)
+        except Agotado:
+            continue
 
 
 def clave_consulta(codigo: int, parametros: dict[str, str]) -> str:
@@ -102,8 +113,21 @@ class Proceso:
     def _evento(self, **datos) -> None:
         self.c.evento({"ejecucion": self.id_ejecucion, **datos})
 
+    def _pedir(self, paquete: Paquete, parametros: dict[str, str]) -> tuple:
+        """Solo la llamada a DINARDAP (sin BD, consola ni contadores): es lo único que corre en otros hilos."""
+        inicio = datetime.now(timezone.utc)
+        try:
+            return inicio, consultar(self.t, paquete.codigo, parametros), None
+        except ErrorConsulta as e:
+            return inicio, None, e
+
+    def _paralelo(self) -> int:
+        if hasattr(self.t, "paralelo"):
+            return self.t.paralelo()
+        return max(1, min(getattr(self.cfg.ritmo, "paralelo_max", 1), 3))
+
     def ejecutar(self, paquete: Paquete, parametros: dict[str, str], origen: str | None = None,
-                 nivel: int = 0) -> None:
+                 nivel: int = 0, pedido: tuple | None = None) -> None:
         clave = clave_consulta(paquete.codigo, parametros)
         if clave in self.visitadas:
             self.c.tenue(f"· {clave} ya se consultó en esta ejecución; se omite.", nivel)
@@ -113,10 +137,15 @@ class Proceso:
         params_txt = ", ".join(f"{k}={v}" for k, v in parametros.items())
         self.c.info(f"[{self.n}] {paquete.codigo} {paquete.nombre} ({params_txt})", nivel)
 
-        inicio = datetime.now(timezone.utc)
+        if pedido is None:   # secuencial: se consulta aquí; en paralelo ya llega la respuesta del hilo
+            pedido = self._pedir(paquete, parametros)
+        inicio, resp, error = pedido
         try:
-            resp = consultar(self.t, paquete.codigo, parametros)
+            if error is not None:
+                raise error
         except ErrorConsulta as e:
+            if e.tipo in TIPOS_DE_SERVICIO and hasattr(self.t, "degradar"):
+                self.t.degradar(f"{e.tipo} en {clave}")
             if self.en_reintento:  # el error ya se contó en la primera pasada: se reemplaza, no se suma
                 antes = len(self.cont.errores_detalle)
                 self.cont.errores_detalle = [d for d in self.cont.errores_detalle if not d.startswith(clave + ":")]
@@ -257,10 +286,52 @@ class Proceso:
                 self.c.aviso(f"Cascada → {hijo.codigo}: {len(valores)} valores, se limitan a "
                              f"{self.limite} (--limite-cascada).", nivel + 1)
                 valores = valores[: self.limite]
+            n_par = self._paralelo() if (c.desde_campo and not hijo.cascada and len(valores) > 1) else 1
             self.c.info(f"↳ cascada → {hijo.codigo} {hijo.nombre}: {len(valores)} consulta(s) por "
-                        f"{c.parametro} (desde {origen})", nivel + 1)
-            for v in valores:
-                self.ejecutar(hijo, {c.parametro: v}, clave, nivel + 1)
+                        f"{c.parametro} (desde {origen})"
+                        + (f" · hasta {n_par} a la vez" if n_par > 1 else ""), nivel + 1)
+            if n_par > 1:
+                self._cascada_paralela(hijo, c.parametro, valores, clave, nivel + 1)
+            else:
+                for v in valores:
+                    self.ejecutar(hijo, {c.parametro: v}, clave, nivel + 1)
+
+    def _cascada_paralela(self, hijo: Paquete, parametro: str, valores: list[str], origen: str,
+                          nivel: int) -> None:
+        """Solo las llamadas a DINARDAP van en paralelo. Las respuestas se procesan aquí, en este hilo y EN EL
+        ORDEN de los valores: guardar en la BD, contadores, freno, logs y consola quedan igual que en secuencia.
+        Si algo detiene (freno, Ctrl+C, error), lo que estaba en vuelo se espera y se descarta sin guardar:
+        el valor del lote queda pendiente y se rehace."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        cola: deque = deque()   # (parametros, futuro | None): en orden; None = ya consultado en esta ejecución
+        restantes = iter(valores)
+        agotado = False
+        ex = ThreadPoolExecutor(max_workers=3, thread_name_prefix="consumo")
+
+        def rellenar() -> None:
+            nonlocal agotado
+            while not agotado and len(cola) < self._paralelo():
+                v = next(restantes, None)
+                if v is None:
+                    agotado = True
+                    return
+                params = {parametro: v}
+                ya = clave_consulta(hijo.codigo, params) in self.visitadas
+                cola.append((params, None if ya else ex.submit(self._pedir, hijo, params)))
+
+        try:
+            rellenar()
+            while cola:
+                params, fut = cola.popleft()
+                pedido = _esperar_futuro(fut) if fut is not None else None
+                rellenar()   # se lanza la siguiente antes de guardar esta: el caño sigue lleno
+                self.ejecutar(hijo, params, origen, nivel, pedido=pedido)
+        finally:
+            for _, fut in cola:
+                if fut is not None:
+                    fut.cancel()
+            ex.shutdown(wait=True, cancel_futures=True)
 
     def reintentar_pendientes(self, espera_seg: float, dormir=None) -> None:
         """Una sola pasada extra para los fallos momentáneos (05, INCOMPLETA), cuando CADA uno lleva al menos

@@ -54,11 +54,15 @@ def _transporte(cfg: Config, c: Consola):
         c.aviso(f"MODO SIMULADO: las respuestas se leen de {cfg.simulado_dir} (no se llama a DINARDAP).")
         return TransporteSimulado(cfg.simulado_dir)
     r = cfg.ritmo
+    par = (f" · hasta {r.paralelo_max} consultas a la vez en la cascada de miembros (baja a 1 ante saturación)"
+           if r.paralelo_max > 1 else "")
     c.tenue(f"Ritmo seguro: pausa {r.pausa_seg}s entre consultas · máx {r.max_por_minuto}/min · "
-            f"{r.reintentos} reintento(s) solo ante red/saturación · freno tras {r.freno_errores} errores de servicio seguidos.")
+            f"{r.reintentos} reintento(s) solo ante red/saturación · freno tras {r.freno_errores} errores de servicio "
+            f"seguidos{par}.")
     return TransporteProtegido(
         TransporteHttp(cfg.url, cfg.usuario, cfg.clave, cfg.timeout, cfg.ca_bundle), r,
-        al_esperar=lambda motivo, seg: c.aviso(f"Esperando {seg:.0f}s ({motivo})…", 1))
+        al_esperar=lambda motivo, seg: c.aviso(f"Esperando {seg:.0f}s ({motivo})…", 1),
+        al_degradar=lambda texto: c.aviso(texto, 1))
 
 
 def _canon(cfg: Config, c: Consola):

@@ -316,6 +316,20 @@ def test_consultar_y_lote_comparten_datos(entorno, capsys):
     assert fin["nuevas"] == 0 and fin["sin_cambios"] == 4   # lo cargado con consultar no se duplica
 
 
+def test_lote_con_paralelo_3_da_lo_mismo_que_en_secuencia(entorno, capsys):
+    import dataclasses
+    from consumo.ritmo import Ritmo
+    arch = entorno["tmp"] / "codigos.txt"
+    arch.write_text("2023-1803\n", encoding="utf-8")
+    entorno["cfg"] = dataclasses.replace(entorno["cfg"], ritmo=Ritmo(paralelo_max=3))
+    assert lanzar(entorno, "lote", str(arch)) == cli.CON_ERRORES
+    assert "hasta 3 a la vez" in capsys.readouterr().out
+    assert len(entorno["guardado"]) == 4   # evento + núcleos + 2 núcleos con miembros (9999 = fault 13)
+    av = lt.leer_avance(lt.ruta_avance(entorno["cfg"].dir_logs, arch))
+    assert av["2023-1803"]["estado"] == "CON_ERRORES" and av["2023-1803"]["errores"] == 1
+    assert av["2023-1803"]["errores_detalle"] == ["8143|nucleoFamiliarId=9999: FAULT 13"]
+
+
 def test_relanzar_no_repite_lo_respondido_hace_poco(entorno, capsys):
     # el evento quedó a medias (o se cargó a mano): sus miembros ya respondieron hace un momento
     assert lanzar(entorno, "consultar", "8145", "2023-1803") == cli.CON_ERRORES

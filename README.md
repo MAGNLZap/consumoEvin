@@ -47,6 +47,7 @@ consumo probar 8143 4925                    # SIN BD: estructura y perfil de cam
 consumo explorar 8145 --desde 2026-01-01 --hasta 2026-01-31   # SIN BD: busca códigos de evento; logs/exploracion_8145.jsonl/.csv
 consumo consultar 8145 2023-1803            # evento (8145) → núcleos (8144) → miembros de cada núcleo (8143) → réplicas
 consumo consultar 8145 2023-1803 --sin-replica --limite-cascada 20
+consumo lote codigos.txt                     # muchos eventos (uno por línea) en un solo proceso; relanzar retoma
 consumo estado                              # filas, claves y versiones por tabla
 consumo replicar [--destino srv02]          # sincronizar réplicas (también repara huecos)
 consumo verificar                           # ¿réplicas idénticas al data lake?

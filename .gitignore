@@ -7,5 +7,11 @@ logs/
 # Muestras reales: contienen datos personales
 muestras/
 *.egg-info/
+# Notas de trabajo locales (el repositorio es público)
+docs/EXPLORACION_8145.md
 # Configuración local de Claude Code
 .claude/settings.local.json
+
+# Listas de códigos para consumo lote (se preparan en cada PC)
+codigos*.txt
+codigos*.csv

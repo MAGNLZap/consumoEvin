@@ -10,10 +10,12 @@ import json
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from consumo import __version__, diccionario, fallidos
 from consumo import explorar as expl
+from consumo import lote as lt
 from consumo import espejo as esp
 from consumo import repositorio as repo
 from consumo.config import RAIZ, Config, ErrorConfig, Paquete, cargar_config
@@ -319,27 +321,37 @@ def cmd_explorar(cfg: Config, c: Consola, a) -> int:
     return FALLIDA if r.parada and r.por_resultado.get(expl.PARADA) else (CON_ERRORES if r.parada else OK)
 
 
-def cmd_consultar(cfg: Config, c: Consola, a) -> int:
-    paq = cfg.paquete(a.paquete)
-    params = _parametros(paq, a.valores, a.param)
-    t = _transporte(cfg, c)
-    canon = _canon(cfg, c)
-    repo.tomar_candado(canon)
+def _omitir_fallidos(cfg: Config, sin_cascada: bool, incluir_fallidos: bool) -> dict:
+    if sin_cascada or incluir_fallidos:
+        return {}
+    return fallidos.persistentes(cfg.dir_logs, cfg.omitir_fallidos_ejecuciones, cfg.omitir_fallidos_dias)
+
+
+def _aviso_omitir(cfg: Config, c: Consola, omitir: dict) -> None:
+    if omitir:
+        c.tenue(f"{len(omitir)} consulta(s) fallaron con fault 13/14 en sus últimas {cfg.omitir_fallidos_ejecuciones} "
+                f"ejecuciones: se omiten en las cascadas hasta {cfg.omitir_fallidos_dias} días después de su último intento "
+                "(--incluir-fallidos para consultarlas igual).", 0)
+
+
+def _correr(cfg: Config, c: Consola, t, canon, paq: Paquete, params: dict[str, str], *, sin_cascada: bool,
+            limite_cascada: int | None, omitir: dict | None, mostrar_omitir: bool = True,
+            errores_seguidos: int = 0, extra: dict | None = None) -> dict:
+    """Una ejecución de `consultar` (sin réplicas ni cierre): consulta + cascada + reintento diferido.
+
+    Devuelve lo necesario para el resumen. La usan `consultar` (una vez) y `lote` (una vez por valor)."""
+    extra = extra or {}
     id_ejec = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     c.titulo(f"Ejecución {id_ejec} · consultar {paq.codigo} · {datetime.now():%Y-%m-%d %H:%M:%S}")
     c.evento({"ejecucion": id_ejec, "evento": "INICIO", "paquete": paq.codigo, "parametros": params,
-              "cascada": not a.sin_cascada, "limite_cascada": a.limite_cascada, "version_app": __version__})
-
+              "cascada": not sin_cascada, "limite_cascada": limite_cascada, "version_app": __version__, **extra})
     t0 = time.perf_counter()
-    omitir = {}
-    if not a.sin_cascada and not a.incluir_fallidos:
-        omitir = fallidos.persistentes(cfg.dir_logs, cfg.omitir_fallidos_ejecuciones, cfg.omitir_fallidos_dias)
-        if omitir:
-            c.tenue(f"{len(omitir)} consulta(s) fallaron con fault 13/14 en sus últimas {cfg.omitir_fallidos_ejecuciones} "
-                    f"ejecuciones: se omiten en las cascadas hasta {cfg.omitir_fallidos_dias} días después de su último intento "
-                    "(--incluir-fallidos para consultarlas igual).", 0)
-    p = Proceso(cfg, c, t, canon, id_ejec, cascada=not a.sin_cascada, limite_cascada=a.limite_cascada,
+    previo = (getattr(t, "reintentos_hechos", 0), getattr(t, "espera_total", 0))
+    if mostrar_omitir:
+        _aviso_omitir(cfg, c, omitir)
+    p = Proceso(cfg, c, t, canon, id_ejec, cascada=not sin_cascada, limite_cascada=limite_cascada,
                 freno_errores=cfg.ritmo.freno_errores, omitir=omitir)
+    p.errores_seguidos = errores_seguidos   # en un lote, los errores de servicio seguidos cruzan de un valor al otro
     frenado = None
     try:
         p.ejecutar(paq, params)
@@ -351,12 +363,15 @@ def cmd_consultar(cfg: Config, c: Consola, a) -> int:
     k = p.cont
     estado = ("DETENIDA" if frenado else
               "OK" if k.errores == 0 else ("CON_ERRORES" if k.exitosas else "FALLIDA"))
+    return {"id": id_ejec, "p": p, "estado": estado, "frenado": frenado, "t0": t0, "previo": previo, "extra": extra}
 
-    espejos_ok = True
-    if not a.sin_replica:
-        espejos_ok = _sincronizar_espejos(cfg, c, canon, list(cfg.espejos), id_ejec)
 
-    dur = time.perf_counter() - t0
+def _resumir(c: Consola, t, r: dict, espejos_ok: bool | None) -> dict:
+    """Imprime el resumen de una ejecución y escribe su evento FIN en logs/procesos_*.jsonl.
+
+    espejos_ok=None: las réplicas no se sincronizan en esta ejecución (en un lote se sincronizan por tandas)."""
+    p, k, id_ejec, estado, frenado = r["p"], r["p"].cont, r["id"], r["estado"], r["frenado"]
+    dur = time.perf_counter() - r["t0"]
     c.titulo(f"Resumen {id_ejec}: {estado} en {dur:.0f}s")
     total = p.n   # llamadas reales a DINARDAP, incluidos los reintentos diferidos
     rd = f" (incl. {p.reintentos_diferidos} reintento(s) diferido(s), {k.recuperadas} recuperada(s))" \
@@ -373,7 +388,8 @@ def cmd_consultar(cfg: Config, c: Consola, a) -> int:
         lat = sorted(k.latencias_ms)
         ritmo = {"consultas_min": round(total / activo * 60, 1), "lat_media_ms": round(sum(lat) / len(lat)),
                  "lat_p95_ms": lat[min(len(lat) - 1, int(len(lat) * 0.95))], "lat_max_ms": lat[-1],
-                 "reintentos": getattr(t, "reintentos_hechos", 0), "espera_s": round(getattr(t, "espera_total", 0), 1)}
+                 "reintentos": getattr(t, "reintentos_hechos", 0) - r["previo"][0],
+                 "espera_s": round(getattr(t, "espera_total", 0) - r["previo"][1], 1)}
         c.info(f"ritmo: {ritmo['consultas_min']} consultas/min · latencia media {ritmo['lat_media_ms']} ms · "
                f"p95 {ritmo['lat_p95_ms']} ms · máx {ritmo['lat_max_ms']} ms · reintentos {ritmo['reintentos']} · "
                f"en pausas {ritmo['espera_s']}s", 1)
@@ -381,19 +397,195 @@ def cmd_consultar(cfg: Config, c: Consola, a) -> int:
         c.error(f"Consultas con error ({len(k.errores_detalle)}):", 1)
         for d in k.errores_detalle:
             c.info(d, 2)
-    if not espejos_ok:
+    if espejos_ok is False:
         c.aviso("Alguna réplica no se sincronizó (ver arriba).", 1)
     c.tenue(f"Log: {c.archivo_log}", 1)
-    c.evento({"ejecucion": id_ejec, "evento": "FIN", "estado": estado, "duracion_s": round(dur, 1),
-              "nuevas": k.nuevas, "sin_cambios": k.sin_cambios, "sin_filas": k.sin_filas, "errores": k.errores,
-              "recuperadas": k.recuperadas, "consultas": total, "reintentos_diferidos": p.reintentos_diferidos,
-              "espera_diferida_s": p.espera_diferida_s, "filas": k.filas,
-              "replicas_ok": espejos_ok, "errores_detalle": k.errores_detalle, "freno": frenado,
-              "omitidas": p.omitidas, **ritmo})
+    fin = {"ejecucion": id_ejec, "evento": "FIN", "estado": estado, "duracion_s": round(dur, 1),
+           "nuevas": k.nuevas, "sin_cambios": k.sin_cambios, "sin_filas": k.sin_filas, "errores": k.errores,
+           "recuperadas": k.recuperadas, "consultas": total, "reintentos_diferidos": p.reintentos_diferidos,
+           "espera_diferida_s": p.espera_diferida_s, "filas": k.filas,
+           "replicas_ok": espejos_ok, "errores_detalle": k.errores_detalle, "freno": frenado,
+           "omitidas": p.omitidas, **ritmo, **r["extra"]}
+    c.evento(fin)
+    return fin
+
+
+def cmd_consultar(cfg: Config, c: Consola, a) -> int:
+    paq = cfg.paquete(a.paquete)
+    params = _parametros(paq, a.valores, a.param)
+    t = _transporte(cfg, c)
+    canon = _canon(cfg, c)
+    repo.tomar_candado(canon)
+    omitir = _omitir_fallidos(cfg, a.sin_cascada, a.incluir_fallidos)
+    r = _correr(cfg, c, t, canon, paq, params, sin_cascada=a.sin_cascada, limite_cascada=a.limite_cascada,
+                omitir=omitir)
+    espejos_ok = True
+    if not a.sin_replica:
+        espejos_ok = _sincronizar_espejos(cfg, c, canon, list(cfg.espejos), r["id"])
+    _resumir(c, t, r, espejos_ok)
     canon.close()
+    estado = r["estado"]
     if estado in ("FALLIDA", "DETENIDA"):
         return FALLIDA
     return OK if (estado == "OK" and espejos_ok) else CON_ERRORES
+
+
+def _hora(texto: str) -> str:
+    try:
+        lt.hora_limite(texto, datetime.now().astimezone())
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+    return texto
+
+
+def _novedades(c: Consola, avance: Path, valores: list[str]) -> tuple[Path, int | str]:
+    try:
+        return lt.exportar_novedades(avance, valores)
+    except PermissionError:
+        ruta = lt.ruta_novedades(avance)
+        c.aviso(f"No se pudo escribir {ruta.name} (¿abierto en Excel?): cerrarlo y relanzar; el avance no se pierde.", 1)
+        return ruta, "?"
+
+
+def cmd_lote(cfg: Config, c: Consola, a) -> int:
+    """Carga muchos valores (uno por línea en un .txt/.csv) en un solo proceso, retomando donde quedó."""
+    paq = cfg.paquete(a.paquete)
+    if len(paq.parametros) != 1:
+        raise ErrorConfig(f"`lote` trabaja con paquetes de un solo parámetro; {paq.codigo} recibe "
+                          f"{', '.join(paq.parametros)}.")
+    parametro = paq.parametros[0]
+    archivo = Path(a.archivo)
+    try:
+        valores = lt.leer_valores(archivo)
+    except FileNotFoundError as e:
+        raise ErrorConfig(str(e)) from e
+    if not valores:
+        raise ErrorConfig(f"{archivo} no tiene valores (uno por línea; se ignoran vacías, # y encabezados).")
+    if a.max_codigos is not None and a.max_codigos < 1:
+        raise ErrorConfig("--max-codigos debe ser 1 o más.")
+    avance = lt.ruta_avance(cfg.dir_logs, archivo)
+    por_hacer = lt.pendientes(valores, lt.leer_avance(avance), a.reintentar_errores)
+    hasta = lt.hora_limite(a.hasta, datetime.now().astimezone()) if a.hasta else None
+    id_lote = "lote-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+
+    c.titulo(f"Lote {id_lote} · {paq.codigo} {paq.nombre} · {archivo.name}")
+    c.info(f"valores en el archivo: {len(valores)} · ya terminados: {len(valores) - len(por_hacer)} · "
+           f"por hacer: {len(por_hacer)}", 1)
+    c.info(f"avance: {avance}", 1)
+    limites = [f"máx {a.max_codigos} valores" if a.max_codigos else "",
+               f"hasta las {hasta:%H:%M} ({hasta:%Y-%m-%d})" if hasta else "",
+               "réplicas: no" if a.sin_replica else f"réplicas cada {a.sincronizar_cada} valores y al final"]
+    c.info(" · ".join(x for x in limites if x), 1)
+    if not por_hacer:
+        c.ok("Nada pendiente en este archivo (usar --reintentar-errores para repasar los que tuvieron errores).", 1)
+        ruta_nov, n_nov = _novedades(c, avance, valores)
+        c.info(f"novedades: {n_nov} valor(es) → {ruta_nov}", 1)
+        return OK
+
+    t = _transporte(cfg, c)
+    canon = _canon(cfg, c)
+    repo.tomar_candado(canon)
+    omitir = _omitir_fallidos(cfg, a.sin_cascada, a.incluir_fallidos)
+    _aviso_omitir(cfg, c, omitir)
+    c.evento({"ejecucion": id_lote, "evento": "LOTE_INICIO", "paquete": paq.codigo, "archivo": str(archivo),
+              "valores": len(valores), "por_hacer": len(por_hacer), "max_codigos": a.max_codigos,
+              "hasta": hasta.isoformat() if hasta else None, "reintentar_errores": a.reintentar_errores,
+              "version_app": __version__})
+    estado_lote = {"canon": canon, "errores_seguidos": 0}
+
+    def reconectar():
+        try:
+            estado_lote["canon"].close()
+        except Exception:   # noqa: BLE001 - la conexión ya estaba rota
+            pass
+        c.aviso("Se perdió la conexión con el data lake: reconectando…", 1)
+        try:
+            nueva = _canon(cfg, c)
+            repo.tomar_candado(nueva)
+        except repo.ErrorBD as e:
+            raise lt.DetenerLote(f"No se pudo reconectar al data lake: {e}") from e
+        estado_lote["canon"] = nueva
+        c.ok("Reconectado al data lake.", 1)
+
+    def procesar(valor: str) -> dict:
+        if estado_lote["canon"].closed or estado_lote["canon"].broken:
+            reconectar()
+        r = _correr(cfg, c, t, estado_lote["canon"], paq, {parametro: valor}, sin_cascada=a.sin_cascada,
+                    limite_cascada=a.limite_cascada, omitir=omitir, mostrar_omitir=False,
+                    errores_seguidos=estado_lote["errores_seguidos"], extra={"lote": id_lote})
+        fin = _resumir(c, t, r, espejos_ok=None)
+        estado_lote["errores_seguidos"] = r["p"].errores_seguidos
+        estado = r["estado"]
+        if any(d.endswith(": BD") for d in r["p"].cont.errores_detalle) and estado != "DETENIDA":
+            estado = "BD"   # algo no se pudo guardar: queda pendiente y se rehace al relanzar
+        return {"estado": estado, "ejecucion": r["id"], "consultas": fin["consultas"], "nuevas": fin["nuevas"],
+                "sin_cambios": fin["sin_cambios"], "sin_filas": fin["sin_filas"], "errores": fin["errores"],
+                "filas": fin["filas"], "errores_detalle": fin["errores_detalle"], "duracion_s": fin["duracion_s"],
+                "freno": fin["freno"], "lote": id_lote}
+
+    replicas = {"ok": True}
+
+    def sincronizar():
+        """Nunca detiene el lote: si falla, se avisa y la próxima tanda (o `consumo replicar`) completa la diferencia."""
+        if a.sin_replica:
+            return
+        try:
+            canon_actual = estado_lote["canon"]
+            if canon_actual.closed or canon_actual.broken:
+                reconectar()
+            if not _sincronizar_espejos(cfg, c, estado_lote["canon"], list(cfg.espejos), id_lote):
+                replicas["ok"] = False
+        except (lt.DetenerLote, repo.ErrorBD, OSError) as e:
+            replicas["ok"] = False
+            c.error(f"Réplicas: no se pudieron sincronizar ahora ({e}). Se reintenta en la próxima tanda; "
+                    "al final, si sigue fallando: consumo replicar.", 1)
+
+    total_archivo = len(valores)
+    hechos_antes = total_archivo - len(por_hacer)
+
+    def al_avanzar(i: int, n: int, r: dict, faltan_s: float) -> None:
+        marca = {"OK": "✔", "CON_ERRORES": "⚠", "FALLIDA": "✖", "DETENIDA": "✖", "BD": "✖"}.get(r["estado"], "·")
+        fin_aprox = datetime.now() + timedelta(seconds=faltan_s)
+        c.titulo(f"{lt.barra(hechos_antes + i, total_archivo)} · {marca} {r['valor']} {r['estado']} · "
+                 f"{r['consultas']} consultas · {r['duracion_s']:.0f}s · faltan ~{lt.duracion(faltan_s)} "
+                 f"(fin ~{fin_aprox:%d/%m %H:%M})")
+
+    t0 = time.perf_counter()
+    res = lt.ejecutar_lote(
+        por_hacer, procesar, al_registrar=lambda reg: lt.registrar(avance, reg), al_sincronizar=sincronizar,
+        al_avanzar=al_avanzar, total=total_archivo, max_valores=a.max_codigos, hasta=hasta,
+        sincronizar_cada=a.sincronizar_cada)
+    dur = time.perf_counter() - t0
+    ruta_nov, n_nov = _novedades(c, avance, valores)
+    quedan = len(lt.pendientes(valores, lt.leer_avance(avance)))
+
+    c.titulo(f"Fin del lote {id_lote}: {res.motivo} · {res.procesados} valor(es) en {lt.duracion(dur)}")
+    c.info(" · ".join(f"{k.lower()}: {v}" for k, v in sorted(res.por_estado.items())) or "ningún valor procesado", 1)
+    c.info(f"consultas: {res.consultas} · filas insertadas: {res.filas}", 1)
+    if res.detalle:
+        (c.error if res.detenido else c.aviso)(res.detalle, 1)
+    if res.con_problemas:
+        c.aviso(f"{len(res.con_problemas)} valor(es) con errores en este lote: "
+                f"{', '.join(res.con_problemas[:20])}{' …' if len(res.con_problemas) > 20 else ''}", 1)
+    c.info(f"novedades (errores, fallidos, sin filas): {n_nov} valor(es) → {ruta_nov}", 1)
+    if quedan:
+        c.aviso(f"Quedan {quedan} valor(es) por hacer: relanzar el mismo comando para seguir donde quedó.", 1)
+    else:
+        c.ok("Todos los valores del archivo están terminados.", 1)
+    if not replicas["ok"]:
+        c.aviso("Alguna réplica no se sincronizó: ejecutar consumo replicar y luego consumo verificar.", 1)
+    c.tenue(f"Log: {c.archivo_log}", 1)
+    c.evento({"ejecucion": id_lote, "evento": "LOTE_FIN", "motivo": res.motivo, "detalle": res.detalle,
+              "procesados": res.procesados, "por_estado": res.por_estado, "consultas": res.consultas,
+              "filas": res.filas, "duracion_s": round(dur, 1), "quedan": quedan, "replicas_ok": replicas["ok"],
+              "con_problemas": res.con_problemas})
+    try:
+        estado_lote["canon"].close()
+    except Exception:   # noqa: BLE001
+        pass
+    if res.detenido or res.motivo == "INTERRUMPIDO":
+        return FALLIDA
+    return OK if (not res.con_problemas and replicas["ok"]) else CON_ERRORES
 
 
 def cmd_espejo(cfg: Config, c: Consola, a) -> int:
@@ -542,6 +734,22 @@ def construir_parser() -> argparse.ArgumentParser:
                    help="sin consultar: genera logs/exploracion_<paq>_eventos.csv con solo los eventos encontrados "
                         "y todos sus campos")
 
+    s = sub.add_parser("lote", help="carga muchos valores de un archivo (uno por línea) en un solo proceso; "
+                                    "relanzar retoma donde quedó")
+    s.add_argument("archivo", help="archivo .txt o .csv con un valor por línea (primera columna)")
+    s.add_argument("--paquete", type=int, default=8145, help="paquete de entrada (def. 8145, evento)")
+    s.add_argument("--max-codigos", type=int, help="máximo de valores en esta ejecución")
+    s.add_argument("--hasta", type=_hora, metavar="HH:MM", help="no empezar valores nuevos después de esta hora")
+    s.add_argument("--reintentar-errores", action="store_true",
+                   help="volver a pasar por los valores que terminaron con errores o fallidos")
+    s.add_argument("--sincronizar-cada", type=int, default=lt.SINCRONIZAR_CADA,
+                   help=f"valores entre sincronizaciones de réplicas (def. {lt.SINCRONIZAR_CADA}; además al final)")
+    s.add_argument("--sin-cascada", action="store_true", help="no consultar paquetes dependientes")
+    s.add_argument("--limite-cascada", type=int, help="máximo de consultas hijas por paso de cascada")
+    s.add_argument("--sin-replica", action="store_true", help="no sincronizar réplicas")
+    s.add_argument("--incluir-fallidos", action="store_true",
+                   help="consultar también lo que falla siempre (fault 13/14); por defecto se omite unos días")
+
     s = sub.add_parser("replicar", help="sincroniza réplicas manualmente (reintento; también repara huecos)")
     s.add_argument("--destino", help="solo esta réplica (por defecto todas)")
 
@@ -551,7 +759,7 @@ def construir_parser() -> argparse.ArgumentParser:
     return ap
 
 
-COMANDOS = {"paquetes": cmd_paquetes, "ddl": cmd_ddl, "diccionario": cmd_diccionario,"probar": cmd_probar, "explorar": cmd_explorar, "consultar": cmd_consultar,
+COMANDOS = {"paquetes": cmd_paquetes, "ddl": cmd_ddl, "diccionario": cmd_diccionario,"probar": cmd_probar, "explorar": cmd_explorar, "consultar": cmd_consultar, "lote": cmd_lote,
             "replicar": cmd_espejo, "conexiones": cmd_conexiones, "verificar": cmd_verificar, "estado": cmd_estado}
 
 

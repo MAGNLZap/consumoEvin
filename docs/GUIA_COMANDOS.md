@@ -104,6 +104,26 @@ Opciones útiles:
 
 Un núcleo suelto: `.\.venv\Scripts\consumo consultar 8143 4925`
 
+### 3b. Cargar muchos eventos de un archivo (lote)
+
+```powershell
+.\.venv\Scripts\consumo lote codigos.txt --max-codigos 5   # prueba corta
+.\.venv\Scripts\consumo lote codigos.txt                   # todo el archivo; relanzar retoma donde quedó
+.\.venv\Scripts\consumo lote codigos.txt --hasta 06:00     # no empieza eventos nuevos después de las 06:00
+.\.venv\Scripts\consumo lote codigos.txt --reintentar-errores   # repasa los que terminaron con errores
+```
+
+- **Archivo**: un código por línea (`.txt`), o un `.csv` del que se toma la primera columna. Se ignoran líneas vacías, `#` y encabezados; los repetidos se cargan una vez. Sirve copiar la columna del Excel al Bloc de notas.
+- **Cada código** se carga exactamente como `consultar` (misma cascada, mismas tablas, mismos registros en `logs/procesos_*.jsonl`, con el campo `lote`). Lo cargado a mano el lote lo ve como "SIN CAMBIOS", y al revés.
+- **Un solo proceso**: el ritmo seguro (pausa y tope de 120/min) rige para todo el lote, no se reinicia en cada código.
+- **Avance**: después de cada código, una barra `[████░░░░] 37/1540 (2 %) · ✔ 2026-09430 OK · 24 consultas · 9s · faltan ~3 h 10 min (fin ~20/12 04:30)`.
+- **Retomar**: cada código terminado queda en `logs/lote_<archivo>.jsonl`. Si se corta (Ctrl+C, apagón, freno), relanzar el mismo comando sigue con lo pendiente. El código que estaba en curso se rehace; lo ya guardado sale "SIN CAMBIOS".
+- **Novedades**: `logs/lote_<archivo>_novedades.csv` (para Excel) lista los códigos con errores, fallidos o con consultas sin filas, con el detalle de cada error.
+- **Réplicas**: se sincronizan cada 50 códigos (`--sincronizar-cada`) y al final. Si una réplica falla, el lote sigue y se avisa; luego `consumo replicar`.
+- **Se detiene solo** (lo hecho queda guardado y sincronizado) si: DINARDAP rechaza las credenciales; hay 5 errores de servicio seguidos (cuentan aunque crucen de un código a otro); 10 códigos seguidos sin ninguna consulta buena (la fuente parece caída); el 80 % o más de las consultas de los últimos 20 códigos fallan (con al menos 100 consultas); o el data lake no puede guardar. Una conexión perdida al data lake se reintenta una vez antes de detener.
+- **Mientras corre**, `consultar`, `lote` y `replicar` en otra ventana se niegan ("Hay otra ejecución de consumo en curso") sin tocar nada; `estado` y `verificar` sí funcionan (solo leen).
+- **Tiempo aproximado**: `(2 × códigos + núcleos totales) / 120` minutos.
+
 ## 4. Réplicas
 
 ```powershell
@@ -152,6 +172,7 @@ Volver a correr siempre es seguro: lo que no cambió no se duplica.
 | `logs/consumo_AAAAMMDD.log` | Lo mismo que se ve en pantalla |
 | `logs/procesos_AAAAMM.jsonl` | Una línea por consulta: resultado, tiempos y errores (sirve para auditoría) |
 | `logs/errores/*.xml` | La respuesta cruda de cada error, para reportar a DINARDAP |
+| `logs/lote_<archivo>.jsonl` / `_novedades.csv` | Avance de `lote` (una línea por código terminado; de aquí retoma) y códigos con algo que revisar (CSV para Excel) |
 | `logs/exploracion_<paquete>.jsonl` / `.csv` | Lo probado con `explorar`: una línea por consulta (JSONL) y una fila por código (CSV para Excel) |
 
 Contienen datos de las consultas: no se comparten.

@@ -10,10 +10,12 @@ import json
 import sys
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from consumo import __version__, diccionario, fallidos
+from consumo import barrido as br
 from consumo import explorar as expl
 from consumo import lote as lt
 from consumo import espejo as esp
@@ -702,6 +704,85 @@ def cmd_conexiones(cfg: Config, c: Consola, a) -> int:
     return OK
 
 
+def cmd_barrido(cfg: Config, c: Consola, a) -> int:
+    """Solo lee logs/: qué quedó capturado, qué falló y listas mínimas para volver a consultar con `lote`."""
+    desde = datetime.fromisoformat(a.desde).astimezone() if a.desde else None
+    consultas = br.leer_consultas(cfg.dir_logs, desde)
+    if not consultas:
+        raise ErrorConfig(f"No hay consultas registradas en {cfg.dir_logs}/procesos_*.jsonl"
+                          + (f" desde {a.desde}" if a.desde else "") + ".")
+    prioridad = None
+    if a.prioridad:
+        try:
+            prioridad = br.leer_prioridad(Path(a.prioridad))
+        except FileNotFoundError as e:
+            raise ErrorConfig(str(e)) from e
+    eventos = br.agrupar(consultas)
+    lotes = br.estado_lotes(cfg.dir_logs)
+    plan = br.planificar(eventos, prioridad, a.incluir_fuente)
+
+    c.titulo(f"Barrido de errores · {len(consultas)} consultas distintas en logs · {len(eventos)} evento(s)")
+    por_paq: dict = {}
+    for k in consultas.values():
+        por_paq.setdefault(k.paquete, Counter())[k.categoria] += 1
+    c.info("Última respuesta de cada consulta (lo recuperado después cuenta como OK):", 1)
+    for paq in sorted(por_paq, key=str):
+        n = por_paq[paq]
+        c.info(f"{paq}: " + " · ".join(f"{k.lower()} {n[k]}" for k in br.CATEGORIAS if n[k]), 2)
+    recuperadas = sum(1 for k in consultas.values() if k.errores and k.categoria == "OK")
+    c.tenue(f"{recuperadas} consulta(s) fallaron alguna vez y ya se recuperaron.", 2)
+
+    sit = Counter(e.situacion() for e in eventos.values())
+    c.info("Eventos: " + " · ".join(f"{k.lower().replace('_', ' ')} {v}" for k, v in sorted(sit.items())), 1)
+    if br.EVENTO_DESCONOCIDO in eventos:
+        c.tenue(f"'{br.EVENTO_DESCONOCIDO}': consultas sin evento conocido (p. ej. 8143 pedidos sueltos que nunca "
+                "salieron de una cascada).", 2)
+    if prioridad:
+        en = [v for v in prioridad if v in eventos]
+        completos = sum(1 for v in en if eventos[v].situacion() == "COMPLETO")
+        c.info(f"Lista de prioridad: {len(prioridad)} evento(s) · completos {completos} · con pendientes "
+               f"{len(en) - completos} · nunca consultados {len(plan.sin_consultar)}", 1)
+    a_medias = [v for v, r in lotes.items() if r.get("estado") in lt.PENDIENTES]
+    if a_medias:
+        c.aviso(f"{len(a_medias)} valor(es) quedaron a medias en algún lote (DETENIDA/BD): relanzar ese lote "
+                "los retoma; no hace falta barrerlos.", 1)
+
+    marca = datetime.now().strftime("%Y%m%d-%H%M")
+    rutas = br.escribir(plan, eventos, lotes, Path(cfg.dir_logs) / "barrido", marca, prioridad)
+    total = sum(len(v) for v in plan.listas.values())
+    c.titulo(f"Plan de barrido: {total} consulta(s) a repetir"
+             + (" (incluye fault 13/14)" if a.incluir_fuente else " (sin fault 13/14; --incluir-fuente las suma)"))
+    if not total:
+        c.ok("Nada que barrer: todo lo consultado está capturado o falla por la fuente.", 1)
+    pasos = {8145: "--paquete 8145 --sin-cascada",
+             8144: f"--paquete 8144 --saltar-horas {a.saltar_horas:g}"
+                   + (" --reintentar-errores" if a.incluir_fuente else ""),
+             8143: "--paquete 8143"}
+    nota = {8145: "solo la cabecera del evento (sus núcleos ya se pidieron aparte)",
+            8144: "núcleos del evento y su cascada; no repite miembros ya respondidos en ese plazo",
+            8143: "miembros de núcleos sueltos"}
+    paso = 0
+    for paq in br.PAQUETES:
+        valores = plan.listas[paq]
+        if not valores:
+            continue
+        paso += 1
+        mot = Counter(plan.motivo[(paq, v)] for v in valores)
+        c.info(f"{paso}) {paq}: {len(valores)} · " + ", ".join(f"{k.lower()} {n}" for k, n in mot.most_common())
+               + f" — {nota[paq]}", 1)
+        c.info(f"consumo lote {rutas[str(paq)]} {pasos[paq]}", 2)
+    if plan.sin_consultar:
+        c.info(f"Prioridad nunca consultada: {len(plan.sin_consultar)} evento(s) → "
+               f"consumo lote {rutas['sin_consultar']}", 1)
+    c.info(f"Detalle por evento (Excel): {rutas['eventos']}", 1)
+    c.tenue("Este comando solo leyó logs/: no consultó DINARDAP ni tocó la BD. Tras correr los lotes, volver a "
+            "ejecutar `consumo barrido` para ver lo que quedó.", 1)
+    c.evento({"evento": "BARRIDO", "consultas": len(consultas), "eventos": len(eventos), "situaciones": dict(sit),
+              "a_repetir": {str(p): len(v) for p, v in plan.listas.items()}, "incluir_fuente": a.incluir_fuente,
+              "prioridad": len(prioridad or []), "archivos": {k: str(v) for k, v in rutas.items()}})
+    return OK if not total else CON_ERRORES
+
+
 def cmd_estado(cfg: Config, c: Consola, a) -> int:
     canon = _canon(cfg, c)
     c.titulo("Estado de las tablas en el data lake")
@@ -787,11 +868,20 @@ def construir_parser() -> argparse.ArgumentParser:
     sub.add_parser("conexiones", help="prueba la conexión, tablas y permisos del data lake y cada réplica (.env)")
     sub.add_parser("verificar", help="compara data lake vs réplicas")
     sub.add_parser("estado", help="filas, claves y versiones por tabla")
+    s = sub.add_parser("barrido", help="SOLO LEE logs/: qué quedó capturado por evento y listas mínimas de "
+                                       "consultas fallidas para repetir con `lote` (no consulta ni toca la BD)")
+    s.add_argument("--prioridad", metavar="ARCHIVO", help="códigos de evento (uno por línea) que van primero")
+    s.add_argument("--incluir-fuente", action="store_true",
+                   help="sumar también las consultas con fault 13/14 u otros faults (suelen repetirse)")
+    s.add_argument("--desde", metavar="AAAA-MM-DD", help="solo considerar respuestas desde esta fecha")
+    s.add_argument("--saltar-horas", type=float, default=720,
+                   help="plazo sugerido para no repetir miembros ya respondidos al barrer el 8144 (def. 720 = 30 días)")
     return ap
 
 
 COMANDOS = {"paquetes": cmd_paquetes, "ddl": cmd_ddl, "diccionario": cmd_diccionario,"probar": cmd_probar, "explorar": cmd_explorar, "consultar": cmd_consultar, "lote": cmd_lote,
-            "replicar": cmd_espejo, "conexiones": cmd_conexiones, "verificar": cmd_verificar, "estado": cmd_estado}
+            "replicar": cmd_espejo, "conexiones": cmd_conexiones, "verificar": cmd_verificar, "estado": cmd_estado,
+            "barrido": cmd_barrido}
 
 
 def main(argv: list[str] | None = None) -> int:

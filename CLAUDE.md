@@ -48,7 +48,8 @@ Cambiar el modelo = editar `paquetes.toml` → regenerar → el usuario aplica e
 | `explorar.py` | Sin BD: prueba códigos candidatos de un paquete de un parámetro (8145), distingue "no existe" de falla, acumula en `logs/exploracion_<paq>.jsonl` + `.csv` |
 | `diccionario.py` | Diccionario Markdown/HTML con diagrama |
 | `lote.py` | Sin BD: lectura del archivo de valores, avance en `logs/lote_<archivo>.jsonl` (retomar), novedades CSV, frenos del lote (fallidos seguidos, tasa de fallas, BD), barra de avance. `cli.cmd_lote` reutiliza la misma ejecución que `consultar` (`_correr`/`_resumir`) con un solo transporte y un solo candado |
-| `cli.py` | Comandos: `conexiones paquetes ddl diccionario probar explorar consultar lote replicar verificar estado` |
+| `barrido.py` | Sin BD ni DINARDAP: última respuesta de cada consulta en `logs/procesos_*.jsonl`, agrupada por evento (origen de la cascada); clasifica BD/servicio/momentáneo/fuente y escribe en `logs/barrido/` listas mínimas por paquete para `lote` + `eventos.csv` |
+| `cli.py` | Comandos: `conexiones paquetes ddl diccionario probar explorar consultar lote barrido replicar verificar estado` |
 
 ## Comandos
 
@@ -57,6 +58,7 @@ Cambiar el modelo = editar `paquetes.toml` → regenerar → el usuario aplica e
 .venv\Scripts\consumo probar 8143 4925            # sin BD: estructura y perfil, guarda XML en muestras/
 .venv\Scripts\consumo consultar 8145 2023-1803    # flujo completo: evento → núcleos → miembros
 .venv\Scripts\consumo lote codigos.txt            # muchos eventos; avance en logs/lote_*.jsonl, relanzar retoma
+.venv\Scripts\consumo barrido [--prioridad f.txt] # solo logs: qué falta por evento y listas mínimas para lote
 $env:SIMULADO_DIR="tests/fixtures"                # modo sin DINARDAP
 ```
 

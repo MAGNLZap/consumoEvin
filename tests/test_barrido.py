@@ -1,0 +1,98 @@
+"""Barrido: última respuesta por consulta, agrupación por evento y listas mínimas a repetir (solo logs)."""
+
+import itertools
+import json
+from datetime import datetime, timedelta, timezone
+
+from consumo import barrido as br
+from consumo.cli import main
+
+T0 = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+E1, E2, E3 = "8145|codigoEvento=2026-1", "8145|codigoEvento=2026-2", "8145|codigoEvento=2026-3"
+N1, N2, N3 = "8144|codigoEvento=2026-1", "8144|codigoEvento=2026-2", "8144|codigoEvento=2026-3"
+
+
+def m(i):
+    return f"8143|nucleoFamiliarId={i}"
+
+
+MINUTO = itertools.count()
+
+
+def log(d, *eventos):
+    with open(d / "procesos_202612.jsonl", "a", encoding="utf-8") as f:
+        for clave, origen, resultado, tipo, fault in eventos:
+            ev = {"ts": (T0 + timedelta(minutes=next(MINUTO))).isoformat(),
+                  "ejecucion": "e", "clave": clave, "origen": origen, "resultado": resultado}
+            if resultado == "ERROR":
+                ev.update(error_tipo=tipo, fault_code=fault)
+            f.write(json.dumps(ev) + "\n")
+        f.write("línea dañada\n" + json.dumps({"evento": "FIN", "ejecucion": "e"}) + "\n")
+
+
+def escenario(d):
+    log(d,
+        # evento 1: cabecera cae por red; núcleos OK; un miembro momentáneo, otro 13, otro OK
+        (E1, None, "ERROR", "RED", None), (N1, None, "NUEVA_VERSION", None, None),
+        (m(1), N1, "NUEVA_VERSION", None, None), (m(2), N1, "ERROR", "FAULT", "05"),
+        (m(3), N1, "ERROR", "FAULT", "13"), (m(4), N1, "ERROR", "BD", None),
+        # evento 2: núcleos caen por HTTP → sus miembros previos no se listan aparte
+        (E2, None, "SIN_CAMBIOS", None, None), (N2, None, "ERROR", "HTTP", None),
+        (m(20), N2, "ERROR", "INCOMPLETA", None),
+        # evento 3: falló y luego se recuperó (relanzar) → completo
+        (E3, None, "SIN_CAMBIOS", None, None), (N3, None, "SIN_CAMBIOS", None, None),
+        (m(30), N3, "ERROR", "PARSEO", None))
+    log(d, (m(30), N3, "SIN_FILAS", None, None),
+        (m(2), None, "ERROR", "FAULT", "05"))   # barrido directo sin origen: sigue siendo del evento 1
+
+
+def test_categorias():
+    assert br.categoria({"resultado": "SIN_FILAS"}) == "OK"
+    assert br.categoria({"resultado": "ERROR", "error_tipo": "FAULT", "fault_code": "14"}) == "FUENTE"
+    assert br.categoria({"resultado": "ERROR", "error_tipo": "FAULT", "fault_code": None}) == "MOMENTANEO"
+    assert br.categoria({"resultado": "ERROR", "error_tipo": "FAULT", "fault_code": "99"}) == "OTRO"
+    assert br.categoria({"resultado": "ERROR", "error_tipo": "HTTP"}) == "SERVICIO"
+    no_existe = {"resultado": "ERROR", "error_tipo": "FAULT", "fault_code": "14",
+                 "error": "01:LA FUENTE NO DEVOLVIÓ DATOS [No existe evento con el código ingresado.]"}
+    assert br.categoria(no_existe) == "NO_EXISTE"
+    caida = {"resultado": "ERROR", "error_tipo": "FAULT", "fault_code": "14", "error": '{"status":"404 Not Found"}'}
+    assert br.categoria(caida) == "MOMENTANEO"
+    assert br.planificar({"x": br.Evento("x", [br.Consulta("8145|codigoEvento=x", 8145, "x", no_existe)])},
+                         incluir_fuente=True).listas[8145] == []
+
+
+def test_ultima_respuesta_manda_y_agrupa_por_evento(tmp_path):
+    escenario(tmp_path)
+    cs = br.leer_consultas(tmp_path)
+    assert cs[m(30)].categoria == "OK" and cs[m(30)].errores == 1
+    assert cs[m(2)].intentos == 2 and cs[m(2)].origen == N1
+    ev = br.agrupar(cs)
+    assert set(ev) == {"2026-1", "2026-2", "2026-3"}
+    assert ev["2026-3"].situacion() == "COMPLETO"
+    assert ev["2026-1"].situacion() == "POR_BARRER"
+
+
+def test_plan_minimo_y_prioridad(tmp_path):
+    escenario(tmp_path)
+    ev = br.agrupar(br.leer_consultas(tmp_path))
+    p = br.planificar(ev, prioridad=["2026-2", "2026-9"])
+    assert p.listas[8145] == ["2026-1"]
+    assert p.listas[8144] == ["2026-2"]
+    assert p.listas[8143] == ["4", "2"]            # BD primero; el 13 no; el 20 va con el 8144 de su evento
+    assert p.orden_eventos[0] == "2026-2" and p.sin_consultar == ["2026-9"]
+    con_fuente = br.planificar(ev, incluir_fuente=True)
+    assert "3" in con_fuente.listas[8143]
+
+
+def test_comando_solo_lee_logs_y_escribe_listas(tmp_path, monkeypatch, capsys):
+    escenario(tmp_path)
+    (tmp_path / "prio.txt").write_text("codigo\n2026-2\n", encoding="utf-8")
+    monkeypatch.setenv("DIR_LOGS", str(tmp_path))
+    monkeypatch.setenv("DATALAKE_DSN", "")
+    assert main(["barrido", "--prioridad", str(tmp_path / "prio.txt")]) == 1   # hay pendientes
+    archivos = {p.name.split("_", 2)[-1] for p in (tmp_path / "barrido").iterdir()}
+    assert archivos == {"8145.txt", "8144.txt", "8143.txt", "eventos.csv"}
+    lista = next((tmp_path / "barrido").glob("*_8143.txt")).read_text(encoding="utf-8").split()
+    assert lista == ["4", "2"]
+    salida = capsys.readouterr().out
+    assert "--paquete 8144 --saltar-horas 720" in salida and "--sin-cascada" in salida

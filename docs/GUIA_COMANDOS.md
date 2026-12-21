@@ -127,6 +127,24 @@ Un núcleo suelto: `.\.venv\Scripts\consumo consultar 8143 4925`
 - **Mientras corre**, `consultar`, `lote` y `replicar` en otra ventana se niegan ("Hay otra ejecución de consumo en curso") sin tocar nada; `estado` y `verificar` sí funcionan (solo leen).
 - **Tiempo aproximado**: `(2 × códigos + núcleos totales) / 120` minutos.
 
+### 3c. Barrido de errores: qué falta y repetir solo eso
+
+```powershell
+.\.venv\Scripts\consumo barrido                                  # solo lee logs/: no consulta ni toca la BD
+.\.venv\Scripts\consumo barrido --prioridad lotes\prioridad.txt  # esos eventos primero, en su orden
+.\.venv\Scripts\consumo barrido --incluir-fuente                 # suma también los fault 13/14
+```
+
+- Toma la **última respuesta de cada consulta** en `logs/procesos_*.jsonl`: lo que falló y luego se recuperó (reintento diferido, relanzar, un barrido anterior) cuenta como capturado y **no se repite**.
+- Clasifica lo pendiente: **BD** (respondió y no se guardó: va primero), **servicio** (red, HTTP, respuesta vacía), **momentáneo** (fault 05, filas vacías) y **fuente** (fault 13/14: solo con `--incluir-fuente`).
+- Escribe en `logs/barrido/` una lista por paquete con lo mínimo a repetir e imprime el comando de cada una, en este orden:
+  1. `consumo lote …_8145.txt --paquete 8145 --sin-cascada`: solo la cabecera (los núcleos ya se pidieron aparte).
+  2. `consumo lote …_8144.txt --paquete 8144 --saltar-horas 720`: núcleos del evento y su cascada, sin repetir miembros ya respondidos en 30 días.
+  3. `consumo lote …_8143.txt --paquete 8143`: miembros de núcleos sueltos (los de eventos que van en la lista 8144 no se repiten aquí).
+- `…_eventos.csv` (Excel): situación de cada evento (`COMPLETO`, `POR_BARRER`, `SOLO_FALLA_DE_FUENTE`, `SIN_CONSULTAR`) y conteo por tipo de error.
+- Después de correr los lotes, volver a ejecutar `consumo barrido` para ver lo que quedó.
+- Para cruzar con lo que realmente está en las tablas: `sql/revisar_completitud.sql` (solo `SELECT`): cabecera vs núcleos guardados vs núcleos con miembros, e integridad de las versiones.
+
 ## 4. Réplicas
 
 ```powershell

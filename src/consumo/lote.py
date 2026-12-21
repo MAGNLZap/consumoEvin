@@ -85,9 +85,19 @@ def leer_valores(ruta: Path) -> list[str]:
 
 # --------------------------------------------------------------------------- avance
 
-def ruta_avance(dir_logs: Path, archivo: Path) -> Path:
+CORTE_JORNADA_H = 6   # una jornada va de 06:00 a 05:59 del día siguiente (la ventana 15:00–02:00 es una sola)
+
+
+def jornada(ahora: datetime) -> str:
+    """AAAAMMDD de la jornada: antes de las 06:00 cuenta como el día anterior."""
+    return (ahora - timedelta(hours=CORTE_JORNADA_H)).strftime("%Y%m%d")
+
+
+def ruta_avance(dir_logs: Path, archivo: Path, dia: str | None = None) -> Path:
+    """Avance del lote por nombre de archivo. Con `dia` (--diario), uno por jornada: cada día la lista se
+    recorre completa de nuevo (actualización diaria) y relanzar en la misma jornada retoma."""
     nombre = re.sub(r"[^\w.-]", "_", archivo.stem) or "lote"
-    return Path(dir_logs) / f"lote_{nombre}.jsonl"
+    return Path(dir_logs) / (f"lote_{nombre}_{dia}.jsonl" if dia else f"lote_{nombre}.jsonl")
 
 
 def ruta_novedades(avance: Path) -> Path:

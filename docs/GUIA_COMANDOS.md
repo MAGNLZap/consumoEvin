@@ -144,6 +144,15 @@ Cuando mejora el mapeo (p. ej. `sexo`/`sexoId` según la forma del valor, coorde
 
 El `replicar` normal y el `verificar` normal solo comparan (clave, versión, `content_hash`) y no ven una corrección de columnas. `--reparar` vuelve a copiar cada carga distinta (borrado y copia en una sola transacción por réplica: si falla, la réplica queda como estaba); el data lake no se modifica. Repetirlo no hace nada. El archivo SQL contiene datos: no compartirlo.
 
+### 3e. Calidad: evidencia diaria
+
+```powershell
+.\.venv\Scripts\consumo calidad                 # data lake
+.\.venv\Scripts\consumo calidad --base todas    # data lake y cada réplica
+```
+
+Solo lectura. Por tabla: coherencia con `raw_data` (esperado 0 diferencias), integridad de la metadata (sin `raw_data`/`content_hash`, más de un hash por carga, versiones faltantes: esperado 0), volumen (claves, cargas, filas, filas vigentes) y cargas por día (filas, versiones nuevas, filas sin convertir). Escribe `logs\calidad\calidad_<base>_<fecha>.md` con **solo conteos**: se puede compartir como evidencia. `scripts\diario.ps1` lo corre al final de cada día.
+
 ### 3d. Barrido de errores: qué falta y repetir solo eso
 
 ```powershell

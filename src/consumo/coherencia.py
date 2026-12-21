@@ -6,7 +6,7 @@ el mapeo mejora (p. ej. sexo/sexoId cruzados, coordenadas con coma) las filas ya
 valor anterior, y volver a consultar no las corrige: el contenido no cambió, sale SIN CAMBIOS.
 
 Este módulo encuentra esas diferencias y escribe un SQL de corrección para que el usuario lo revise y
-ejecute (en el data lake y en CADA réplica: `replicar` copia versiones nuevas, no reescribe las existentes).
+ejecute SOLO en el data lake; luego `consumo replicar --reparar` lo lleva a las réplicas.
 El SQL solo cambia columnas tipadas; nunca raw_data, version, row_num, created_at ni content_hash, y solo
 donde la columna aún tiene el valor anterior (repetirlo no hace nada).
 """

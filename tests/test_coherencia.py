@@ -186,3 +186,26 @@ def test_corregir_solo_el_data_lake_y_reparar_las_replicas(bd, tmp_path):
                          "ORDER BY row_num").fetchall() == [(2, "Mujer"), (1, "Hombre")]
         again = esp.sincronizar(conn, "rep", replica, paquetes, reparar=True)   # repetir no hace nada
         assert again.ok and sum(again.reparadas.values()) == 0 and sum(again.cargas.values()) == 0
+
+
+def test_calidad_indicadores(bd, tmp_path):
+    from consumo import calidad as cal
+    conn, destino = bd
+    paquetes = {p.tabla: p for p in PAQ.values() if p.tabla}
+    m = cal.medir(conn, paquetes["sngr02_miembro_familiar"], 30)
+    # fila 1 (formato viejo, bien): no cuenta; filas 2 y 3 (formato nuevo sin corregir): sexo_id NULL con id
+    assert (m.diferencias, m.integridad, m.filas, m.claves, m.cargas, m.vigentes) == (4, 0, 3, 2, 2, 3)
+    assert [(f[1], f[4]) for f in m.por_dia] == [(3, 2)]
+    e = cal.medir(conn, paquetes["sngr03_evento"], 30)
+    assert (e.diferencias, e.por_dia[0][4]) == (1, 1)
+    # tras corregir en el data lake: 0 diferencias y 0 sin convertir
+    if not PSQL:
+        pytest.skip("psql no disponible")
+    sql = tmp_path / "c.sql"
+    lista = list(paquetes.values())
+    sql.write_text(coh.sql_correccion(lista, [coh.revisar(conn, p) for p in lista], "x"), encoding="utf-8")
+    subprocess.run([PSQL, destino, "-q", "-f", str(sql)], check=True, capture_output=True)
+    m = cal.medir(conn, paquetes["sngr02_miembro_familiar"], 30)
+    assert (m.diferencias, m.ambiguas, m.por_dia[0][4]) == (0, 0, 0)
+    texto = cal.informe("data lake", "hoy", 30, [m])
+    assert "| sngr02_miembro_familiar | 0 | 0 |" in texto and "Hombre" not in texto

@@ -480,7 +480,8 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
         raise ErrorConfig(f"{archivo} no tiene valores (uno por línea; se ignoran vacías, # y encabezados).")
     if a.max_codigos is not None and a.max_codigos < 1:
         raise ErrorConfig("--max-codigos debe ser 1 o más.")
-    avance = lt.ruta_avance(cfg.dir_logs, archivo)
+    avance = lt.ruta_avance(cfg.dir_logs, archivo,
+                            lt.jornada(datetime.now()) if a.diario else None)
     por_hacer = lt.pendientes(valores, lt.leer_avance(avance), a.reintentar_errores)
     hasta = lt.hora_limite(a.hasta, datetime.now().astimezone()) if a.hasta else None
     id_lote = "lote-" + datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -926,6 +927,52 @@ def cmd_coherencia(cfg: Config, c: Consola, a) -> int:
     return OK if not total else CON_ERRORES
 
 
+def cmd_calidad(cfg: Config, c: Consola, a) -> int:
+    """SOLO LECTURA: indicadores de calidad (coherencia, integridad, volumen, cargas por día) de cada base.
+    Escribe logs/calidad/calidad_<base>_<fecha>.md con solo conteos (apto para compartir como evidencia)."""
+    from consumo import calidad as cal
+    paquetes = [p for p in cfg.paquetes.values() if p.tabla]
+    if a.base == "todas":
+        bases = ["datalake", *cfg.espejos]
+    elif a.base in (None, "datalake"):
+        bases = ["datalake"]
+    elif a.base in cfg.espejos:
+        bases = [a.base]
+    else:
+        raise ErrorConfig(f"--base: '{a.base}' no está en REPLICAS ({', '.join(cfg.espejos) or 'vacío'}).")
+    problemas = 0
+    for b in bases:
+        if b == "datalake":
+            conn, nombre = _canon(cfg, c), "data lake"
+        else:
+            conn, nombre = repo.conectar(cfg.espejos[b], b), f"réplica {b}"
+            repo.verificar_tablas(conn, b, paquetes)
+        c.titulo(f"Calidad · {nombre} · solo lectura")
+        try:
+            tablas = [cal.medir(conn, p, a.dias) for p in paquetes]
+        finally:
+            conn.close()
+        for t in tablas:
+            marca = c.ok if not (t.diferencias or t.integridad) else c.aviso
+            marca(f"{t.tabla}: coherencia {t.diferencias} diferencia(s) · integridad {t.integridad} problema(s) · "
+                  f"{t.filas:,} filas ({t.vigentes:,} vigentes) en {t.claves:,} claves", 1)
+            if t.ambiguas:
+                c.tenue(f"{t.ambiguas} fila(s) con valores que no convierten: quedan NULL con el original en "
+                        "raw_data (no es error)", 2)
+            for d, filas, cargas, nuevas, sin in t.por_dia[-a.mostrar:]:
+                c.tenue(f"{d}: {filas:,} filas · {cargas:,} cargas · {nuevas:,} versiones nuevas · "
+                        f"{sin:,} sin convertir", 2)
+            problemas += t.diferencias + t.integridad
+        carpeta = Path(cfg.dir_logs) / "calidad"
+        carpeta.mkdir(parents=True, exist_ok=True)
+        ruta = carpeta / f"calidad_{b}_{datetime.now():%Y%m%d_%H%M}.md"
+        ruta.write_text(cal.informe(nombre, f"{datetime.now():%Y-%m-%d %H:%M}", a.dias, tablas), encoding="utf-8")
+        c.info(f"Informe (solo conteos, se puede compartir): {ruta}", 1)
+    if problemas:
+        c.aviso("Hay diferencias de coherencia o de integridad: ver `consumo coherencia` y `consumo verificar`.", 0)
+    return OK if not problemas else CON_ERRORES
+
+
 def cmd_estado(cfg: Config, c: Consola, a) -> int:
     canon = _canon(cfg, c)
     c.titulo("Estado de las tablas en el data lake")
@@ -992,6 +1039,9 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--paquete", type=int, default=8145, help="paquete de entrada (def. 8145, evento)")
     s.add_argument("--max-codigos", type=int, help="máximo de valores en esta ejecución")
     s.add_argument("--hasta", type=_hora, metavar="HH:MM", help="no empezar valores nuevos después de esta hora")
+    s.add_argument("--diario", action="store_true",
+                   help="avance por jornada (06:00 a 05:59): cada día recorre la lista completa de nuevo para "
+                        "actualizarla; relanzar en la misma jornada retoma")
     s.add_argument("--reintentar-errores", action="store_true",
                    help="volver a pasar por los valores que terminaron con errores o fallidos")
     s.add_argument("--sincronizar-cada", type=int, default=lt.SINCRONIZAR_CADA,
@@ -1016,6 +1066,11 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--completo", action="store_true",
                    help="compara además todas las columnas de cada carga (más lento)")
     sub.add_parser("estado", help="filas, claves y versiones por tabla")
+    s = sub.add_parser("calidad", help="SOLO LECTURA: indicadores de calidad (coherencia, integridad, volumen, "
+                                       "cargas por día); escribe un informe con solo conteos en logs/calidad/")
+    s.add_argument("--base", help="'datalake' (def.), el nombre de una réplica o 'todas'")
+    s.add_argument("--dias", type=int, default=30, help="días de historial de cargas en el informe (def. 30)")
+    s.add_argument("--mostrar", type=int, default=7, help="días que se muestran en consola (def. 7)")
     s = sub.add_parser("coherencia", help="SOLO LECTURA: columnas tipadas vs raw_data según paquetes.toml; "
                                           "con --sql escribe el SQL de corrección (no lo ejecuta)")
     s.add_argument("--base", help="'datalake' (def.) o el nombre de una réplica de REPLICAS")
@@ -1041,7 +1096,7 @@ def construir_parser() -> argparse.ArgumentParser:
 
 COMANDOS = {"paquetes": cmd_paquetes, "ddl": cmd_ddl, "diccionario": cmd_diccionario,"probar": cmd_probar, "explorar": cmd_explorar, "consultar": cmd_consultar, "lote": cmd_lote,
             "replicar": cmd_espejo, "conexiones": cmd_conexiones, "verificar": cmd_verificar, "estado": cmd_estado,
-            "barrido": cmd_barrido, "coherencia": cmd_coherencia}
+            "barrido": cmd_barrido, "coherencia": cmd_coherencia, "calidad": cmd_calidad}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -31,7 +31,8 @@ class Ritmo:
     reintentos: int = 2
     espera_reintento_seg: tuple[float, ...] = (5.0, 20.0)
     freno_errores: int = 5
-    espera_diferida_seg: float = 60.0   # antes de la única pasada extra para fallos momentáneos (05, INCOMPLETA)
+    espera_diferida_seg: float = 20.0   # mínimo desde el fallo antes de cada ronda de reintento (momentáneos)
+    rondas_reintento: int = 3           # rondas al final de la ejecución para fallos momentáneos (1 = como antes)
     pausa_freno_seg: float = 60.0       # lote: primera pausa de desfogue tras un freno de servicio (se duplica)
     paralelo_max: int = 1               # consultas simultáneas en la cascada de miembros (1 = una a la vez)
 

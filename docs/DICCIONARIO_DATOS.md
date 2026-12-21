@@ -2,7 +2,7 @@
 
 Datos de la **Evaluación Inicial de Necesidades (EVIN)** que se levanta tras un evento adverso. La información pertenece a la **Secretaría Nacional de Gestión de Riesgos (SNGR)**, de ahí el prefijo `sngr` de las tablas, y se obtiene mediante el interoperador v2 de DINARDAP.
 
-> Generado desde `paquetes.toml` el 18-12-2026 con `consumo diccionario`. No editar a mano.
+> Generado desde `paquetes.toml` el 21-12-2026 con `consumo diccionario`. No editar a mano.
 
 | Tabla | Paquete DINARDAP | Clave de consulta | Llave primaria |
 |---|---|---|---|
@@ -35,9 +35,9 @@ Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión
 | 17 | `edificacion_manzana` | text | `edificacionManzana` | Manzana (texto libre; valores como NN, NA, No aplica). |
 | 18 | `edificacion_num_vivienda` | text | `edificacionNumVivienda` | Número de vivienda (texto libre). |
 | 19 | `edificacion_direccion` | text | `edificacionDireccion` | Dirección de la edificación (texto libre). |
-| 20 | `edificacion_coord_latitud` | numeric | `edificacionCoordLatitud` | Latitud (grados decimales, WGS84 supuesto). |
-| 21 | `edificacion_coord_longitud` | numeric | `edificacionCoordLongitud` | Longitud (grados decimales, WGS84 supuesto). |
-| 22 | `edificacion_coord_altitud` | numeric | `edificacionCoordAltitud` | Altitud (metros). |
+| 20 | `edificacion_coord_latitud` | numeric | `edificacionCoordLatitud` | Latitud (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data. |
+| 21 | `edificacion_coord_longitud` | numeric | `edificacionCoordLongitud` | Longitud (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data. |
+| 22 | `edificacion_coord_altitud` | numeric | `edificacionCoordAltitud` | Altitud (metros). Acepta 'msnm' y, con msnm, el punto de miles (2.850 msnm = 2850); fuera de -500..7000 queda NULL con el original en raw_data. |
 | 23 | `edificacion_cantidad_nucleos` | integer | `edificacionCantidadNucleos` | Cantidad de núcleos declarada en la edificación (dato de campo; no siempre coincide con los núcleos devueltos). |
 | 24 | `ocupacion_edificacion_id` | integer | `ocupacionEdificacionId` | Id de ocupación de la edificación (la fuente no envía descripción). |
 | 25 | `edificacion_tipo_tenencia_id` | integer | `edificacionTipoTenenciaId` | Id del tipo de tenencia de la edificación (sin descripción en la fuente). |
@@ -72,8 +72,8 @@ Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión
 | 6 | `parentesco_id` | integer | `parentescoId` | Id del parentesco con el jefe de familia. |
 | 7 | `parentesco` | text | `parentesco` | Parentesco con el jefe de familia: Jefe/a de familia, Cónyuge, Hijo/hija, Otro pariente. Vacío con frecuencia. |
 | 8 | `edad` | integer | `edad` | Edad en años. |
-| 9 | `sexo_id` | integer | `sexo` | Id del sexo: 1 = Hombre, 2 = Mujer. OJO: en la fuente este valor viene en el campo llamado 'sexo'. |
-| 10 | `sexo` | text | `sexoId` | Sexo: Hombre / Mujer. OJO: en la fuente este valor viene en el campo llamado 'sexoId' (nombres invertidos). |
+| 9 | `sexo_id` | integer | `sexo` o `sexoId` (según la forma del valor) | Id del sexo: 1 = Hombre, 2 = Mujer. La fuente lo envió en el campo 'sexo' hasta el 19-12-2026 y en 'sexoId' desde el 20-12-2026: se toma el que tiene forma de id. |
+| 10 | `sexo` | text | `sexoId` o `sexo` (según la forma del valor) | Sexo: Hombre / Mujer. La fuente lo envió en el campo 'sexoId' hasta el 19-12-2026 y en 'sexo' desde el 20-12-2026: se toma el que tiene forma de texto. |
 | 11 | `tiene_carnet` | boolean | `tieneCarnet` | Indica si tiene carnet de discapacidad. |
 | 12 | `herido` | boolean | `herido` | Indica si resultó herido en el evento. |
 | 13 | `fallecido` | boolean | `fallecido` | Indica si falleció en el evento. |
@@ -118,9 +118,9 @@ Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión
 | 19 | `canton` | text | `canton` | Cantón de referencia del evento. |
 | 20 | `parroquia_id` | integer | `parroquiaId` | Id de la parroquia de referencia del evento. |
 | 21 | `parroquia` | text | `parroquia` | Parroquia de referencia del evento. |
-| 22 | `coord_latitud` | numeric | `coordLatitud` | Latitud del evento (grados decimales, WGS84 supuesto). |
-| 23 | `coord_longitud` | numeric | `coordLongitud` | Longitud del evento (grados decimales, WGS84 supuesto). |
-| 24 | `coord_altitud` | numeric | `coordAltitud` | Altitud del evento (metros). |
+| 22 | `coord_latitud` | numeric | `coordLatitud` | Latitud del evento (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data. |
+| 23 | `coord_longitud` | numeric | `coordLongitud` | Longitud del evento (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data. |
+| 24 | `coord_altitud` | numeric | `coordAltitud` | Altitud del evento (metros). Acepta 'msnm' y, con msnm, el punto de miles (2.850 msnm = 2850); fuera de -500..7000 queda NULL con el original en raw_data. |
 | 25 | `direccion` | text | `direccion` | Dirección de referencia del evento (texto libre). |
 | 26 | `lugar_cercano` | text | `lugarCercano` | Lugar cercano de referencia (texto libre). |
 | 27 | `cultura_predominante` | text | `culturaPredominante` | Cultura predominante en la zona afectada. |

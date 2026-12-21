@@ -9,6 +9,8 @@
 # columnas  : [campo DINARDAP, columna, tipo, comentario]
 #             campo "param:<nombre>" = el valor sale del parámetro de entrada, no de la respuesta
 # tipos     : text | integer | bigint | numeric | boolean | date | timestamp | timestamptz
+#             coordenada | altitud = numeric en la BD; solo cambia cómo se lee el texto (coma, °, GMS, msnm)
+# intercambiables : pares de campos que la fuente puede enviar cruzados; se asignan según la forma del valor
 # cascada   : al consultar este paquete se consultan los hijos. Entrada normal: 8145 (evento)
 #             -> 8144 (núcleos del evento) -> 8143 (miembros de cada núcleo).
 #             desde_parametro = valor de un parámetro de entrada del padre
@@ -41,9 +43,9 @@ columnas = [
   ["edificacionManzana", "edificacion_manzana", "text", "Manzana (texto libre; valores como NN, NA, No aplica)."],
   ["edificacionNumVivienda", "edificacion_num_vivienda", "text", "Número de vivienda (texto libre)."],
   ["edificacionDireccion", "edificacion_direccion", "text", "Dirección de la edificación (texto libre)."],
-  ["edificacionCoordLatitud", "edificacion_coord_latitud", "numeric", "Latitud (grados decimales, WGS84 supuesto)."],
-  ["edificacionCoordLongitud", "edificacion_coord_longitud", "numeric", "Longitud (grados decimales, WGS84 supuesto)."],
-  ["edificacionCoordAltitud", "edificacion_coord_altitud", "numeric", "Altitud (metros)."],
+  ["edificacionCoordLatitud", "edificacion_coord_latitud", "coordenada", "Latitud (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data."],
+  ["edificacionCoordLongitud", "edificacion_coord_longitud", "coordenada", "Longitud (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data."],
+  ["edificacionCoordAltitud", "edificacion_coord_altitud", "altitud", "Altitud (metros). Acepta 'msnm' y, con msnm, el punto de miles (2.850 msnm = 2850); fuera de -500..7000 queda NULL con el original en raw_data."],
   ["edificacionCantidadNucleos", "edificacion_cantidad_nucleos", "integer", "Cantidad de núcleos declarada en la edificación (dato de campo; no siempre coincide con los núcleos devueltos)."],
   ["ocupacionEdificacionId", "ocupacion_edificacion_id", "integer", "Id de ocupación de la edificación (la fuente no envía descripción)."],
   ["edificacionTipoTenenciaId", "edificacion_tipo_tenencia_id", "integer", "Id del tipo de tenencia de la edificación (sin descripción en la fuente)."],
@@ -77,6 +79,9 @@ parametros = ["nucleoFamiliarId"]
 tabla = "sngr02_miembro_familiar"
 descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): miembros (personas) de un núcleo familiar registrado en un evento adverso. Fuente: DINARDAP paquete 8143, consultado por id de núcleo familiar. 1 fila = 1 persona. Histórico append-only: la versión vigente de un núcleo es la de mayor version."
 clave = { nucleoFamiliarId = "nucleo_familiar_id" }
+# La fuente enviaba sexo/sexoId con los nombres cruzados y los corrigió el 20-12-2026: en cada fila se asignan
+# según la forma del valor (el id numérico → sexo_id, el texto → sexo). Decisión del usuario, 21-12-2026.
+intercambiables = [["sexo", "sexoId"]]
 columnas = [
   ["nucleoFamiliarId", "nucleo_familiar_id", "bigint", "Id del núcleo familiar consultado. Vincula con sngr01_nucleo_familiar.nucleo_familiar_id."],
   ["miembroFamiliarId", "miembro_familiar_id", "bigint", "Id de la persona en la fuente."],
@@ -86,8 +91,8 @@ columnas = [
   ["parentescoId", "parentesco_id", "integer", "Id del parentesco con el jefe de familia."],
   ["parentesco", "parentesco", "text", "Parentesco con el jefe de familia: Jefe/a de familia, Cónyuge, Hijo/hija, Otro pariente. Vacío con frecuencia."],
   ["edad", "edad", "integer", "Edad en años."],
-  ["sexo", "sexo_id", "integer", "Id del sexo: 1 = Hombre, 2 = Mujer. OJO: en la fuente este valor viene en el campo llamado 'sexo'."],
-  ["sexoId", "sexo", "text", "Sexo: Hombre / Mujer. OJO: en la fuente este valor viene en el campo llamado 'sexoId' (nombres invertidos)."],
+  ["sexo", "sexo_id", "integer", "Id del sexo: 1 = Hombre, 2 = Mujer. La fuente lo envió en el campo 'sexo' hasta el 19-12-2026 y en 'sexoId' desde el 20-12-2026: se toma el que tiene forma de id."],
+  ["sexoId", "sexo", "text", "Sexo: Hombre / Mujer. La fuente lo envió en el campo 'sexoId' hasta el 19-12-2026 y en 'sexo' desde el 20-12-2026: se toma el que tiene forma de texto."],
   ["tieneCarnet", "tiene_carnet", "boolean", "Indica si tiene carnet de discapacidad."],
   ["herido", "herido", "boolean", "Indica si resultó herido en el evento."],
   ["fallecido", "fallecido", "boolean", "Indica si falleció en el evento."],
@@ -135,9 +140,9 @@ columnas = [
   ["canton", "canton", "text", "Cantón de referencia del evento."],
   ["parroquiaId", "parroquia_id", "integer", "Id de la parroquia de referencia del evento."],
   ["parroquia", "parroquia", "text", "Parroquia de referencia del evento."],
-  ["coordLatitud", "coord_latitud", "numeric", "Latitud del evento (grados decimales, WGS84 supuesto)."],
-  ["coordLongitud", "coord_longitud", "numeric", "Longitud del evento (grados decimales, WGS84 supuesto)."],
-  ["coordAltitud", "coord_altitud", "numeric", "Altitud del evento (metros)."],
+  ["coordLatitud", "coord_latitud", "coordenada", "Latitud del evento (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data."],
+  ["coordLongitud", "coord_longitud", "coordenada", "Longitud del evento (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data."],
+  ["coordAltitud", "coord_altitud", "altitud", "Altitud del evento (metros). Acepta 'msnm' y, con msnm, el punto de miles (2.850 msnm = 2850); fuera de -500..7000 queda NULL con el original en raw_data."],
   ["direccion", "direccion", "text", "Dirección de referencia del evento (texto libre)."],
   ["lugarCercano", "lugar_cercano", "text", "Lugar cercano de referencia (texto libre)."],
   ["culturaPredominante", "cultura_predominante", "text", "Cultura predominante en la zona afectada."],

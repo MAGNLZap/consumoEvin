@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import ssl
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -81,7 +82,37 @@ EXPLICACIONES = {
 }
 
 
+def _sin_tildes(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", texto) if unicodedata.category(c) != "Mn").upper()
+
+
+def es_no_existe(err: ErrorConsulta) -> bool:
+    """Fault 14 que envuelve '01:LA FUENTE NO DEVOLVIÓ DATOS[ ... No existe evento con el código ingresado.]'.
+    Es una respuesta definitiva de la fuente (el código no existe): no se reintenta."""
+    if err.tipo != "FAULT":
+        return False
+    m = _sin_tildes(err.mensaje or "")
+    return "NO EXISTE" in m or "NO DEVOLVIO DATOS" in m
+
+
+def es_error_sngr(err: ErrorConsulta) -> bool:
+    """Fault 14 con el error interno de la SNGR (JSON '"title":"An error occurred"', HTTP 500) o un '404 Not
+    Found'. En producción (19–21/12/2026) fue ~47 % de las consultas al 8143 y el 98 % respondió bien al
+    reintentar: es intermitencia de la fuente, no un problema del dato."""
+    if err.tipo != "FAULT" or es_no_existe(err):
+        return False
+    m = _sin_tildes(err.mensaje or "")
+    return '"TITLE"' in m or "404" in m
+
+
 def explicar(err: ErrorConsulta) -> tuple[str, str]:
+    if es_no_existe(err):
+        return ("La fuente informa que el código consultado no existe.",
+                "Nada: es una respuesta definitiva. Queda registrada en logs y no se reintenta.")
+    if es_error_sngr(err):
+        return ("Error interno de la SNGR (HTTP 500 / 404 detrás de DINARDAP). Es intermitente: casi siempre "
+                "responde bien al reintentar.",
+                "Se reintenta al final de la ejecución (varias rondas); si persiste, entra en el próximo barrido.")
     return (
         EXPLICACIONES.get((err.tipo, err.fault_code))
         or EXPLICACIONES.get((err.tipo, None))

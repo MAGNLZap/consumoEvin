@@ -76,9 +76,9 @@ COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_sector IS 'Sector o comunid
 COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_manzana IS 'Manzana (texto libre; valores como NN, NA, No aplica). [campo DINARDAP ''edificacionManzana'']';
 COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_num_vivienda IS 'Número de vivienda (texto libre). [campo DINARDAP ''edificacionNumVivienda'']';
 COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_direccion IS 'Dirección de la edificación (texto libre). [campo DINARDAP ''edificacionDireccion'']';
-COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_coord_latitud IS 'Latitud (grados decimales, WGS84 supuesto). [campo DINARDAP ''edificacionCoordLatitud'']';
-COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_coord_longitud IS 'Longitud (grados decimales, WGS84 supuesto). [campo DINARDAP ''edificacionCoordLongitud'']';
-COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_coord_altitud IS 'Altitud (metros). [campo DINARDAP ''edificacionCoordAltitud'']';
+COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_coord_latitud IS 'Latitud (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data. [campo DINARDAP ''edificacionCoordLatitud'']';
+COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_coord_longitud IS 'Longitud (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data. [campo DINARDAP ''edificacionCoordLongitud'']';
+COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_coord_altitud IS 'Altitud (metros). Acepta ''msnm'' y, con msnm, el punto de miles (2.850 msnm = 2850); fuera de -500..7000 queda NULL con el original en raw_data. [campo DINARDAP ''edificacionCoordAltitud'']';
 COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_cantidad_nucleos IS 'Cantidad de núcleos declarada en la edificación (dato de campo; no siempre coincide con los núcleos devueltos). [campo DINARDAP ''edificacionCantidadNucleos'']';
 COMMENT ON COLUMN sngr01_nucleo_familiar.ocupacion_edificacion_id IS 'Id de ocupación de la edificación (la fuente no envía descripción). [campo DINARDAP ''ocupacionEdificacionId'']';
 COMMENT ON COLUMN sngr01_nucleo_familiar.edificacion_tipo_tenencia_id IS 'Id del tipo de tenencia de la edificación (sin descripción en la fuente). [campo DINARDAP ''edificacionTipoTenenciaId'']';
@@ -149,8 +149,8 @@ COMMENT ON COLUMN sngr02_miembro_familiar.apellidos IS 'DATO PERSONAL. Apellidos
 COMMENT ON COLUMN sngr02_miembro_familiar.parentesco_id IS 'Id del parentesco con el jefe de familia. [campo DINARDAP ''parentescoId'']';
 COMMENT ON COLUMN sngr02_miembro_familiar.parentesco IS 'Parentesco con el jefe de familia: Jefe/a de familia, Cónyuge, Hijo/hija, Otro pariente. Vacío con frecuencia. [campo DINARDAP ''parentesco'']';
 COMMENT ON COLUMN sngr02_miembro_familiar.edad IS 'Edad en años. [campo DINARDAP ''edad'']';
-COMMENT ON COLUMN sngr02_miembro_familiar.sexo_id IS 'Id del sexo: 1 = Hombre, 2 = Mujer. OJO: en la fuente este valor viene en el campo llamado ''sexo''. [campo DINARDAP ''sexo'']';
-COMMENT ON COLUMN sngr02_miembro_familiar.sexo IS 'Sexo: Hombre / Mujer. OJO: en la fuente este valor viene en el campo llamado ''sexoId'' (nombres invertidos). [campo DINARDAP ''sexoId'']';
+COMMENT ON COLUMN sngr02_miembro_familiar.sexo_id IS 'Id del sexo: 1 = Hombre, 2 = Mujer. La fuente lo envió en el campo ''sexo'' hasta el 19-12-2026 y en ''sexoId'' desde el 20-12-2026: se toma el que tiene forma de id. [campo DINARDAP ''sexo'', o ''sexoId'' cuando la fuente los envía cruzados: se asigna según la forma del valor]';
+COMMENT ON COLUMN sngr02_miembro_familiar.sexo IS 'Sexo: Hombre / Mujer. La fuente lo envió en el campo ''sexoId'' hasta el 19-12-2026 y en ''sexo'' desde el 20-12-2026: se toma el que tiene forma de texto. [campo DINARDAP ''sexoId'', o ''sexo'' cuando la fuente los envía cruzados: se asigna según la forma del valor]';
 COMMENT ON COLUMN sngr02_miembro_familiar.tiene_carnet IS 'Indica si tiene carnet de discapacidad. [campo DINARDAP ''tieneCarnet'']';
 COMMENT ON COLUMN sngr02_miembro_familiar.herido IS 'Indica si resultó herido en el evento. [campo DINARDAP ''herido'']';
 COMMENT ON COLUMN sngr02_miembro_familiar.fallecido IS 'Indica si falleció en el evento. [campo DINARDAP ''fallecido'']';
@@ -239,9 +239,9 @@ COMMENT ON COLUMN sngr03_evento.canton_id IS 'Id del cantón de referencia del e
 COMMENT ON COLUMN sngr03_evento.canton IS 'Cantón de referencia del evento. [campo DINARDAP ''canton'']';
 COMMENT ON COLUMN sngr03_evento.parroquia_id IS 'Id de la parroquia de referencia del evento. [campo DINARDAP ''parroquiaId'']';
 COMMENT ON COLUMN sngr03_evento.parroquia IS 'Parroquia de referencia del evento. [campo DINARDAP ''parroquia'']';
-COMMENT ON COLUMN sngr03_evento.coord_latitud IS 'Latitud del evento (grados decimales, WGS84 supuesto). [campo DINARDAP ''coordLatitud'']';
-COMMENT ON COLUMN sngr03_evento.coord_longitud IS 'Longitud del evento (grados decimales, WGS84 supuesto). [campo DINARDAP ''coordLongitud'']';
-COMMENT ON COLUMN sngr03_evento.coord_altitud IS 'Altitud del evento (metros). [campo DINARDAP ''coordAltitud'']';
+COMMENT ON COLUMN sngr03_evento.coord_latitud IS 'Latitud del evento (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data. [campo DINARDAP ''coordLatitud'']';
+COMMENT ON COLUMN sngr03_evento.coord_longitud IS 'Longitud del evento (grados decimales, WGS84 supuesto). Acepta coma decimal, ° y grados-minutos-segundos (S/O = negativo); lo ambiguo queda NULL con el original en raw_data. [campo DINARDAP ''coordLongitud'']';
+COMMENT ON COLUMN sngr03_evento.coord_altitud IS 'Altitud del evento (metros). Acepta ''msnm'' y, con msnm, el punto de miles (2.850 msnm = 2850); fuera de -500..7000 queda NULL con el original en raw_data. [campo DINARDAP ''coordAltitud'']';
 COMMENT ON COLUMN sngr03_evento.direccion IS 'Dirección de referencia del evento (texto libre). [campo DINARDAP ''direccion'']';
 COMMENT ON COLUMN sngr03_evento.lugar_cercano IS 'Lugar cercano de referencia (texto libre). [campo DINARDAP ''lugarCercano'']';
 COMMENT ON COLUMN sngr03_evento.cultura_predominante IS 'Cultura predominante en la zona afectada. [campo DINARDAP ''culturaPredominante'']';

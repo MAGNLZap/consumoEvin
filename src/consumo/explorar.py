@@ -21,27 +21,13 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from consumo.soap import ErrorConsulta, consultar
+from consumo.soap import ErrorConsulta, consultar, es_no_existe  # noqa: F401 - es_no_existe se reexporta
 
 EXISTE, NO_EXISTE, SIN_FILAS, ERROR, PARADA = "EXISTE", "NO_EXISTE", "SIN_FILAS", "ERROR", "PARADA"
 DEFINITIVOS = {EXISTE, NO_EXISTE, SIN_FILAS}   # no se vuelven a consultar
 FORMATO_DEFECTO = "%Y-%d%m"                    # hipótesis: 2023-1803 ↔ ocurrió el 2023-03-18
 MAX_DEFECTO = 50
 ERRORES_SEGUIDOS_DEFECTO = 3
-
-
-def _sin_tildes(texto: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", texto) if unicodedata.category(c) != "Mn").upper()
-
-
-def es_no_existe(err: ErrorConsulta) -> bool:
-    """Fault 14 que envuelve '01:LA FUENTE NO DEVOLVIÓ DATOS[ ... No existe evento con el código ingresado.]'.
-
-    Distinto del fault 14 con JSON '404 Not Found', que es una caída de la fuente y sí es error."""
-    if err.tipo != "FAULT":
-        return False
-    m = _sin_tildes(err.mensaje or "")
-    return "NO EXISTE" in m or "NO DEVOLVIO DATOS" in m
 
 
 def clasificar_error(err: ErrorConsulta) -> str:

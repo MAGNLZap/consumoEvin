@@ -1,6 +1,7 @@
 """Protecciones anti-bloqueo: pausa, tope por minuto, reintentos y freno de emergencia (sin BD, reloj simulado)."""
 
 import dataclasses
+import json
 
 import pytest
 
@@ -199,12 +200,57 @@ def test_fault_05_persistente_se_reintenta_una_sola_vez_y_cuenta_un_error(tmp_pa
     assert t.n == 2 and p.cont.errores == 1 and len(p.cont.errores_detalle) == 1 and p.cont.recuperadas == 0
 
 
-def test_fault_14_no_se_reintenta(tmp_path):
-    t = Secuencia(F14)
+def fault14(mensaje: str) -> tuple[int, bytes]:
+    return (500, ('<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault>'
+                  "<faultcode>soap:Server</faultcode><faultstring></faultstring><detail>"
+                  '<ns2:consultarFault xmlns:ns2="http://interoperabilidad.dinardap.gob.ec/interoperador/">'
+                  f"<faultCode>14</faultCode><faultString>{mensaje}</faultString>"
+                  f"<faultMessageUser>{mensaje}</faultMessageUser>"
+                  "</ns2:consultarFault></detail></soap:Fault></soap:Body></soap:Envelope>").encode())
+
+
+F14_SNGR = fault14('14:ERROR INESPERADO[{"type":"https://tools.ietf.org/html/rfc7231#section-6.6.1",'
+                   '"title":"An error occurred","status":500}]')
+F14_NO_EXISTE = fault14("14:ERROR INESPERADO[01:LA FUENTE NO DEVOLVIÓ DATOS[ Mensaje de la fuente "
+                        "&quot;No existe evento con el código ingresado.&quot;]]")
+F14_OTRO = fault14("14:ERROR INESPERADO[org.apache.cxf.jaxrs.client.ClientWebApplicationException]")
+
+
+def test_error_de_la_sngr_se_reintenta_en_varias_rondas(tmp_path):
+    # decisión del usuario (21-12-2026): el fault 14 de la SNGR (JSON / 404) es intermitente y se reintenta
+    for fixture in (F14, F14_SNGR):
+        t = Secuencia(fixture, fixture, RESP_OK)
+        p = proceso(tmp_path, t)
+        p.ejecutar(SIN_TABLA, {"codigoEvento": "X-1"})
+        p.reintentar_pendientes(20, dormir=lambda s: None, rondas=3)
+        assert t.n == 3 and p.cont.errores == 0 and p.cont.recuperadas == 1 and p.pendientes == []
+
+
+def test_tras_la_ultima_ronda_queda_un_solo_error(tmp_path):
+    t = Secuencia(F14_SNGR)
     p = proceso(tmp_path, t)
     p.ejecutar(SIN_TABLA, {"codigoEvento": "X-1"})
-    p.reintentar_pendientes(60, dormir=lambda s: 1 / 0)  # no debe esperar
-    assert t.n == 1 and p.pendientes == []
+    p.reintentar_pendientes(20, dormir=lambda s: None, rondas=3)
+    assert t.n == 4 and p.cont.errores == 1 and len(p.cont.errores_detalle) == 1 and p.pendientes == []
+
+
+def test_no_existe_no_es_error_ni_se_reintenta(tmp_path):
+    t = Secuencia(F14_NO_EXISTE)
+    p = proceso(tmp_path, t)
+    p.ejecutar(SIN_TABLA, {"codigoEvento": "X-1"})
+    p.reintentar_pendientes(20, dormir=lambda s: 1 / 0, rondas=3)   # no debe esperar
+    assert t.n == 1 and p.cont.errores == 0 and p.cont.no_existe == 1 and p.pendientes == []
+    eventos = [json.loads(x) for x in next(tmp_path.glob("procesos_*.jsonl"))
+               .read_text(encoding="utf-8").splitlines()]
+    assert [e["resultado"] for e in eventos if e.get("clave")] == ["NO_EXISTE"]
+
+
+def test_otro_fault_14_no_se_reintenta(tmp_path):
+    t = Secuencia(F14_OTRO)
+    p = proceso(tmp_path, t)
+    p.ejecutar(SIN_TABLA, {"codigoEvento": "X-1"})
+    p.reintentar_pendientes(20, dormir=lambda s: 1 / 0, rondas=3)   # no debe esperar
+    assert t.n == 1 and p.cont.errores == 1 and p.pendientes == []
 
 
 def test_fault_sin_codigo_se_reintenta(tmp_path):

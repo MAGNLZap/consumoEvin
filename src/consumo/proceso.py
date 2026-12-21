@@ -15,7 +15,7 @@ from consumo.config import Config, Paquete
 from consumo.consola import Consola
 from consumo.modelo import mapear, nombre_tabla
 from consumo.normalizar import hash_volcado
-from consumo.soap import ErrorConsulta, Respuesta, consultar, explicar
+from consumo.soap import ErrorConsulta, Respuesta, consultar, es_error_sngr, es_no_existe, explicar
 
 
 class FrenoEmergencia(Exception):
@@ -33,9 +33,11 @@ TIPOS_DE_SERVICIO = {"RED", "HTTP", "RESPUESTA_VACIA", "PARSEO"}
 
 
 def es_momentaneo(e: ErrorConsulta) -> bool:
-    """Fallos de la fuente que se resuelven solos minutos después (observado el 18-12-2026):
-    fault 05, fault sin código (error interno de DINARDAP, p. ej. java.lang.ClassCastException) y filas vacías."""
-    return (e.tipo == "FAULT" and e.fault_code in ("05", None)) or e.tipo == "INCOMPLETA"
+    """Fallos que se resuelven solos al reintentar: fault 05, fault sin código (error interno de DINARDAP,
+    p. ej. java.lang.ClassCastException), filas vacías (18-12-2026) y el fault 14 con el error interno de la
+    SNGR o 404 (21-12-2026: ~47 % del 8143, el 98 % respondió bien al reintentar)."""
+    return ((e.tipo == "FAULT" and e.fault_code in ("05", None)) or e.tipo == "INCOMPLETA"
+            or es_error_sngr(e))
 
 
 def _esperar_futuro(fut):
@@ -58,6 +60,7 @@ class Contadores:
     sin_cambios: int = 0
     sin_tabla: int = 0
     sin_filas: int = 0       # la fuente respondió OK pero sin filas (nada que guardar)
+    no_existe: int = 0       # la fuente respondió que el código no existe: definitivo, no es error ni se reintenta
     errores: int = 0
     recuperadas: int = 0     # fallos momentáneos que respondieron bien en el reintento diferido
     filas: int = 0
@@ -146,14 +149,19 @@ class Proceso:
         except ErrorConsulta as e:
             if e.tipo in TIPOS_DE_SERVICIO and hasattr(self.t, "degradar"):
                 self.t.degradar(f"{e.tipo} en {clave}")
-            if self.en_reintento:  # el error ya se contó en la primera pasada: se reemplaza, no se suma
+            if self.en_reintento:  # el error ya se contó en una pasada anterior: se reemplaza, no se suma
                 antes = len(self.cont.errores_detalle)
                 self.cont.errores_detalle = [d for d in self.cont.errores_detalle if not d.startswith(clave + ":")]
                 self.cont.errores -= antes - len(self.cont.errores_detalle)
+            if es_no_existe(e):   # respuesta definitiva: se registra y no se reintenta
+                self._no_existe(e, paquete, clave, origen, nivel)
+                if self.cascada:
+                    self._cascada(paquete, parametros, None, clave, nivel)
+                return
             self._informar_error(e, paquete, clave, origen, nivel)
-            if es_momentaneo(e) and not self.en_reintento:
+            if es_momentaneo(e):
                 self.pendientes.append((paquete, parametros, origen, self.reloj()))
-                self.c.tenue("Fallo momentáneo: se vuelve a consultar una vez al final de la ejecución.", nivel + 2)
+                self.c.tenue("Fallo momentáneo: se vuelve a consultar al final de la ejecución.", nivel + 2)
             self._evaluar_freno(e, nivel)
             if self.cascada:  # las cascadas que solo dependen de la entrada pueden seguir
                 self._cascada(paquete, parametros, None, clave, nivel)
@@ -333,32 +341,40 @@ class Proceso:
                     fut.cancel()
             ex.shutdown(wait=True, cancel_futures=True)
 
-    def reintentar_pendientes(self, espera_seg: float, dormir=None) -> None:
-        """Una sola pasada extra para los fallos momentáneos (05, INCOMPLETA), cuando CADA uno lleva al menos
-        espera_seg desde que falló: si la cascada ya duró más que eso, no hay que esperar de más."""
-        if not self.pendientes:
-            return
-        pendientes, self.pendientes = self.pendientes, []
-        self.c.titulo(f"Reintento diferido: {len(pendientes)} consulta(s) con fallo momentáneo")
-        ultimo_fallo = max(t for *_, t in pendientes)
-        espera = max(0.0, espera_seg - (self.reloj() - ultimo_fallo))
-        if espera >= 0.5:
-            self.c.info(f"Esperando {espera:.0f}s para que cada fallo cumpla {espera_seg:.0f}s antes de volver a "
-                        "consultarlo (una sola vez, al mismo ritmo seguro)…", 1)
-            (dormir or time.sleep)(espera)
-            self.espera_diferida_s += espera
-        else:
-            self.c.info(f"Todos los fallos ya llevan más de {espera_seg:.0f}s: se reintentan sin esperar "
-                        "(una sola vez, al mismo ritmo seguro).", 1)
-        self.reintentos_diferidos += len(pendientes)
-        self.en_reintento = True
-        try:
-            for paquete, parametros, origen, _ in pendientes:
-                self.visitadas.discard(clave_consulta(paquete.codigo, parametros))
-                self.ejecutar(paquete, parametros, origen, nivel=1)
-        finally:
-            self.en_reintento = False
-        self.c.info(f"Recuperadas en el reintento: {self.cont.recuperadas} de {len(pendientes)}.", 1)
+    def reintentar_pendientes(self, espera_seg: float, dormir=None, rondas: int = 1) -> None:
+        """Hasta `rondas` pasadas extra para los fallos momentáneos (05, INCOMPLETA, error de la SNGR). Cada
+        ronda espera solo lo que falte para que CADA fallo lleve espera_seg: en una cascada grande ya pasó ese
+        tiempo y no se espera nada. Lo que siga fallando tras la última ronda queda como error (y en el barrido)."""
+        for ronda in range(1, max(1, rondas) + 1):
+            if not self.pendientes:
+                return
+            pendientes, self.pendientes = self.pendientes, []
+            self.c.titulo(f"Reintento {ronda}/{rondas}: {len(pendientes)} consulta(s) con fallo momentáneo")
+            ultimo_fallo = max(t for *_, t in pendientes)
+            espera = max(0.0, espera_seg - (self.reloj() - ultimo_fallo))
+            if espera >= 0.5:
+                self.c.info(f"Esperando {espera:.0f}s para que cada fallo cumpla {espera_seg:.0f}s antes de volver "
+                            "a consultarlo (al mismo ritmo seguro)…", 1)
+                (dormir or time.sleep)(espera)
+                self.espera_diferida_s += espera
+            else:
+                self.c.info(f"Todos los fallos ya llevan más de {espera_seg:.0f}s: se reintentan sin esperar "
+                            "(al mismo ritmo seguro).", 1)
+            self.reintentos_diferidos += len(pendientes)
+            antes = self.cont.recuperadas
+            self.en_reintento = True
+            try:
+                for paquete, parametros, origen, _ in pendientes:
+                    self.visitadas.discard(clave_consulta(paquete.codigo, parametros))
+                    self.ejecutar(paquete, parametros, origen, nivel=1)
+            finally:
+                self.en_reintento = False
+            self.c.info(f"Recuperadas en la ronda {ronda}: {self.cont.recuperadas - antes} de {len(pendientes)}"
+                        + (f" · siguen fallando {len(self.pendientes)}" if self.pendientes else "") + ".", 1)
+        if self.pendientes:
+            self.c.aviso(f"{len(self.pendientes)} consulta(s) siguen fallando tras {rondas} ronda(s): quedan como "
+                         "error y entran en el próximo `consumo barrido`.", 1)
+            self.pendientes = []
 
     def _evaluar_freno(self, e: ErrorConsulta, nivel: int) -> None:
         if e.tipo == "AUTENTICACION":
@@ -376,6 +392,16 @@ class Proceso:
             self.c.tenue(f"Errores de servicio seguidos: {self.errores_seguidos}/{self.freno_errores} "
                          "(al llegar al tope se detiene la ejecución).", nivel + 2)
         # FAULT (13, 14...) es un problema del dato consultado: no cuenta ni reinicia el contador.
+
+    def _no_existe(self, e: ErrorConsulta, paquete: Paquete, clave: str, origen: str | None, nivel: int) -> None:
+        self.errores_seguidos = 0   # el servicio respondió bien: la respuesta es "no existe"
+        self.cont.no_existe += 1
+        if self.en_reintento:
+            self.cont.recuperadas += 1
+        self.c.aviso(f"NO EXISTE en la fuente ({paquete.codigo}): respuesta definitiva, no se reintenta "
+                     "(queda en logs).", nivel + 1)
+        self._evento(resultado="NO_EXISTE", paquete=paquete.codigo, clave=clave, origen=origen, error_tipo=e.tipo,
+                     fault_code=e.fault_code, error=e.mensaje, duracion_ms=e.duracion_ms)
 
     def _informar_error(self, e: ErrorConsulta, paquete: Paquete, clave: str, origen: str | None,
                         nivel: int) -> None:

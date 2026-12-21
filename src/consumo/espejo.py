@@ -25,6 +25,7 @@ class ResultadoSync:
     cargas: dict[str, int] = field(default_factory=dict)   # tabla -> cargas copiadas
     filas: dict[str, int] = field(default_factory=dict)    # tabla -> filas copiadas
     sobrantes: dict[str, int] = field(default_factory=dict)  # tabla -> cargas que el espejo tiene y la canónica no
+    reparadas: dict[str, int] = field(default_factory=dict)  # tabla -> cargas que existían distintas y se recopiaron
     error: str | None = None
 
 
@@ -34,7 +35,28 @@ def _cargas(conn: psycopg.Connection, p: Paquete) -> dict[tuple, str]:
         f"SELECT DISTINCT {k}, version, content_hash FROM {nombre_tabla(p)}")}
 
 
-def sincronizar(canon: psycopg.Connection, destino: str, dsn: str, paquetes: list[Paquete]) -> ResultadoSync:
+def huella_cargas(conn: psycopg.Connection, p: Paquete) -> dict[tuple, str]:
+    """(clave..., version) -> md5 de TODAS las columnas de todas sus filas (en orden de row_num).
+
+    A diferencia de content_hash (solo el contenido de la fuente), detecta columnas tipadas distintas, p. ej.
+    tras aplicar en el data lake una corrección de `consumo coherencia`. Se calcula con zona horaria y formato
+    de fecha fijos para que el texto no dependa de la configuración de cada servidor."""
+    k = ", ".join(columnas_clave(p))
+    fila = "ROW(" + ", ".join(columnas_tabla(p)) + ")::text"
+    with conn.transaction():
+        conn.execute("SET LOCAL TimeZone TO 'UTC'")
+        conn.execute("SET LOCAL DateStyle TO 'ISO, YMD'")
+        conn.execute("SET LOCAL extra_float_digits TO 3")
+        return {tuple(r[:-1]): r[-1] for r in conn.execute(
+            f"SELECT {k}, version, md5(string_agg(md5({fila}), '' ORDER BY row_num)) "
+            f"FROM {nombre_tabla(p)} GROUP BY {k}, version")}
+
+
+def sincronizar(canon: psycopg.Connection, destino: str, dsn: str, paquetes: list[Paquete],
+                reparar: bool = False) -> ResultadoSync:
+    """Copia al espejo las cargas que le faltan. Con `reparar`, además compara todas las columnas de cada
+    carga y vuelve a copiar (borrar + copiar, en la misma transacción) las que el espejo tiene distintas:
+    así una corrección aplicada en el data lake llega a las réplicas. El data lake nunca se modifica."""
     res = ResultadoSync(destino=destino, ok=False)
     try:
         with psycopg.connect(dsn, connect_timeout=15, application_name="consumo-replica", autocommit=True) as esp:
@@ -46,9 +68,21 @@ def sincronizar(canon: psycopg.Connection, destino: str, dsn: str, paquetes: lis
                     en_canon, en_espejo = _cargas(canon, p), _cargas(esp, p)
                     faltan = sorted(set(en_canon) - set(en_espejo), key=str)
                     res.sobrantes[t] = len(set(en_espejo) - set(en_canon))
+                    res.reparadas[t] = 0
+                    tupla = f"({', '.join(kcols + ['version'])})"
+                    if reparar:
+                        h_canon, h_espejo = huella_cargas(canon, p), huella_cargas(esp, p)
+                        distintas = sorted((c for c in set(h_canon) & set(h_espejo) if h_canon[c] != h_espejo[c]),
+                                           key=str)
+                        for i in range(0, len(distintas), LOTE):
+                            lote = distintas[i:i + LOTE]
+                            marcas = ", ".join("(" + ", ".join(["%s"] * len(lote[0])) + ")" for _ in lote)
+                            esp.execute(f"DELETE FROM {t} WHERE {tupla} IN ({marcas})",
+                                        [v for carga in lote for v in carga])
+                        res.reparadas[t] = len(distintas)
+                        faltan = sorted(set(faltan) | set(distintas), key=str)
                     res.cargas[t] = len(faltan)
                     res.filas[t] = 0
-                    tupla = f"({', '.join(kcols + ['version'])})"
                     for i in range(0, len(faltan), LOTE):
                         lote = faltan[i:i + LOTE]
                         marcas = ", ".join("(" + ", ".join(["%s"] * len(lote[0])) + ")" for _ in lote)

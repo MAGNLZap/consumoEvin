@@ -17,8 +17,11 @@ MESES_A_LEER = 3   # archivos mensuales más recientes: cubren de sobra el plazo
 
 
 def _persistente(ev: dict) -> bool:
+    """Fault 13/14 que sí es falla de la fuente: NO el «no existe» ni el error intermitente de la SNGR
+    (fault 14 con JSON / 404), que se reintentan (ver barrido.categoria)."""
+    from consumo.barrido import categoria
     return ev.get("resultado") == "ERROR" and ev.get("error_tipo") == "FAULT" \
-        and str(ev.get("fault_code")) in FAULTS_PERSISTENTES
+        and str(ev.get("fault_code")) in FAULTS_PERSISTENTES and categoria(ev) == "FUENTE"
 
 
 def persistentes(dir_logs: Path, ejecuciones: int = 2, dias: float = 7,
@@ -51,7 +54,7 @@ def persistentes(dir_logs: Path, ejecuciones: int = 2, dias: float = 7,
     return omitir
 
 
-EXITOSAS = {"NUEVA_VERSION", "SIN_CAMBIOS", "SIN_FILAS"}
+EXITOSAS = {"NUEVA_VERSION", "SIN_CAMBIOS", "SIN_FILAS", "NO_EXISTE"}   # NO_EXISTE: respuesta definitiva
 
 
 def respondidas_recientes(dir_logs: Path, horas: float, incluir_faults: bool = True,
@@ -83,7 +86,8 @@ def respondidas_recientes(dir_logs: Path, horas: float, incluir_faults: bool = T
     for clave, (ts, ev) in ultima.items():
         if ts < desde:
             continue
-        if ev["resultado"] in EXITOSAS:
+        from consumo.barrido import categoria
+        if ev["resultado"] in EXITOSAS or categoria(ev) == "NO_EXISTE":   # logs previos: «no existe» como ERROR
             out[clave] = None
         elif incluir_faults and _persistente(ev):
             out[clave] = str(ev.get("fault_code"))

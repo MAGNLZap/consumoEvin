@@ -127,7 +127,24 @@ Un núcleo suelto: `.\.venv\Scripts\consumo consultar 8143 4925`
 - **Mientras corre**, `consultar`, `lote` y `replicar` en otra ventana se niegan ("Hay otra ejecución de consumo en curso") sin tocar nada; `estado` y `verificar` sí funcionan (solo leen).
 - **Tiempo aproximado**: `(2 × códigos + núcleos totales) / 120` minutos.
 
-### 3c. Barrido de errores: qué falta y repetir solo eso
+### 3c. Coherencia de las columnas con `raw_data`
+
+```powershell
+.\.venv\Scripts\consumo coherencia                              # solo lee: ¿columnas = mapeo actual de raw_data?
+.\.venv\Scripts\consumo coherencia --sql logs\coherencia.sql    # además escribe el SQL de corrección
+.\.venv\Scripts\consumo coherencia --base local_stage           # lo mismo en una réplica
+```
+
+Cuando mejora el mapeo (p. ej. `sexo`/`sexoId` según la forma del valor, coordenadas con coma), las filas ya cargadas no se corrigen al volver a consultar: el contenido no cambió y sale «SIN CAMBIOS». El SQL generado cambia **solo columnas tipadas** (nunca `raw_data`, `version`, `row_num`, `created_at` ni `content_hash`) y solo donde la columna aún tiene el valor anterior, así que repetirlo no hace nada. Ejecutarlo con `psql` **solo en el data lake** y luego llevar la corrección a las réplicas:
+
+```powershell
+.\.venv\Scripts\consumo replicar --reparar        # copia lo que falta y recopia las cargas con columnas distintas
+.\.venv\Scripts\consumo verificar --completo      # compara todas las columnas: debe decir «idéntica» en cada réplica
+```
+
+El `replicar` normal y el `verificar` normal solo comparan (clave, versión, `content_hash`) y no ven una corrección de columnas. `--reparar` vuelve a copiar cada carga distinta (borrado y copia en una sola transacción por réplica: si falla, la réplica queda como estaba); el data lake no se modifica. Repetirlo no hace nada. El archivo SQL contiene datos: no compartirlo.
+
+### 3d. Barrido de errores: qué falta y repetir solo eso
 
 ```powershell
 .\.venv\Scripts\consumo barrido                                  # solo lee logs/: no consulta ni toca la BD
@@ -178,8 +195,10 @@ Errores habituales de DINARDAP:
 
 | Error | Qué es | Qué hace el proceso |
 |---|---|---|
-| Fault **13** «fuente inactiva» / **14** «error inesperado» | Problema del registro en la fuente; suele repetirse | Lo informa y sigue |
-| Fault **05**, error de Java sin código, **filas vacías** | Fallo momentáneo de la fuente | Lo **reintenta una vez** al final, cuando ya pasaron 60 s desde el fallo |
+| Fault **14** con «No existe evento» / «no devolvió datos» | El código no existe en la fuente | **No es error**: queda como `NO_EXISTE` en logs y en el lote, y **no se reintenta** |
+| Fault **14** con `"title":"An error occurred"` o 404 | Error interno intermitente de la SNGR (de 08 a 14 h falla mucho más) | **Se reintenta** al final de la ejecución, hasta 3 rondas cortas; si sigue, entra en `consumo barrido` |
+| Fault **05**, error de Java sin código, **filas vacías** | Fallo momentáneo de la fuente | Igual: hasta 3 rondas al final (`RITMO_RONDAS_REINTENTO`), esperando solo lo que falte para 20 s desde el fallo |
+| Fault **13** «fuente inactiva» / otros fault **14** | Problema del registro en la fuente; suele repetirse | Lo informa y sigue |
 | Fault **13/14** en **2 ejecuciones seguidas** | El registro está roto en la fuente | En las cascadas **lo omite 7 días** (lo avisa en pantalla y en el resumen como «omitidas por fallo persistente»); después lo vuelve a consultar solo. Sus datos guardados, si los hay, siguen vigentes |
 | Credenciales rechazadas | Usuario o clave mal | **Se detiene de inmediato** (para no bloquear la cuenta) |
 | 5 errores de red/servicio seguidos | DINARDAP caído o saturado | **Freno de emergencia**: `consultar` se detiene (volver a correr más tarde); `lote` hace una pausa creciente (60 s, 2, 4, 8, 15 min) y sigue solo |

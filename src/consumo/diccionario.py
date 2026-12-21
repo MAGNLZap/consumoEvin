@@ -15,8 +15,13 @@ from consumo.config import ErrorConfig, Paquete
 from consumo.modelo import METADATA, SQL_TIPO, columnas_clave, nombre_tabla
 
 
-def _origen(c) -> str:
-    return f"parámetro `{c.parametro}`" if c.parametro else f"`{c.campo}`"
+def _origen(c, p=None) -> str:
+    if c.parametro:
+        return f"parámetro `{c.parametro}`"
+    for a, b in (p.intercambiables if p else ()):
+        if c.campo in (a, b):
+            return f"`{c.campo}` o `{b if c.campo == a else a}` (según la forma del valor)"
+    return f"`{c.campo}`"
 
 
 CONTEXTO = ("Datos de la Evaluación Inicial de Necesidades (EVIN) que se levanta tras un evento adverso. "
@@ -201,7 +206,7 @@ def markdown(paquetes: list[Paquete], catalogos: list[Catalogo] = ()) -> str:
         for i, c in enumerate(p.columnas, 1):
             clave = " (PK)" if c.nombre in columnas_clave(p) else ""
             cat = " Ver catálogo de la fuente abajo." if (p.codigo, c.nombre) in con_cat else ""
-            out.append(f"| {i} | `{c.nombre}`{clave} | {SQL_TIPO[c.tipo]} | {_origen(c)} | {c.comentario}{cat} |")
+            out.append(f"| {i} | `{c.nombre}`{clave} | {SQL_TIPO[c.tipo]} | {_origen(c, p)} | {c.comentario}{cat} |")
     out += _enlace_md()
     out += _catalogos_md(list(catalogos), paquetes)
     out += ["", "## Columnas de metadata (en todas las tablas)", "",
@@ -227,7 +232,7 @@ def html(paquetes: list[Paquete], catalogos: list[Catalogo] = ()) -> str:
             f"{'<span class=\"chip k\">clave</span>' if c.nombre in claves else ''}"
             f"{'<span class=\"chip pd\">dato personal</span>' if _personal(c) else ''}"
             f"{f'<a class=\"chip cg\" href=\"#{anclas[(p.codigo, c.nombre)]}\">catálogo</a>' if (p.codigo, c.nombre) in anclas else ''}</td>"
-            f"<td><span class=ty>{SQL_TIPO[c.tipo]}</span></td><td><code class=src>{e(_origen(c).replace('`', ''))}</code></td>"
+            f"<td><span class=ty>{SQL_TIPO[c.tipo]}</span></td><td><code class=src>{e(_origen(c, p).replace('`', ''))}</code></td>"
             f"<td>{e(c.comentario.replace('DATO PERSONAL. ', ''))}</td></tr>"
             for i, c in enumerate(p.columnas, 1))
         pd = sum(_personal(c) for c in p.columnas)

@@ -25,7 +25,7 @@ from datetime import datetime, time as hora, timedelta
 from pathlib import Path
 
 # Estados de un valor (los de `consultar`) + los que dejan el valor pendiente para la próxima vez.
-HECHOS = {"OK", "CON_ERRORES", "FALLIDA"}
+HECHOS = {"OK", "CON_ERRORES", "FALLIDA", "NO_EXISTE"}   # NO_EXISTE: definitivo, no se repite
 PENDIENTES = {"DETENIDA", "BD"}           # freno a mitad del valor o la BD falló: se rehace al relanzar
 CON_PROBLEMAS = {"CON_ERRORES", "FALLIDA"}
 
@@ -131,6 +131,8 @@ def novedad(r: dict) -> str:
         partes.append(f"{r.get('errores', 0)} consulta(s) con error")
     elif r.get("estado") in PENDIENTES:
         partes.append("quedó a medias: se rehace al relanzar")
+    elif r.get("estado") == "NO_EXISTE":
+        partes.append("no existe en la fuente (definitivo)")
     if r.get("sin_filas"):
         partes.append(f"{r['sin_filas']} consulta(s) sin filas")
     return "; ".join(partes)

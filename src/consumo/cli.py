@@ -75,21 +75,25 @@ def _canon(cfg: Config, c: Consola):
     return conn
 
 
-def _sincronizar_espejos(cfg: Config, c: Consola, canon, destinos: list[str], id_ejec: str | None) -> bool:
+def _sincronizar_espejos(cfg: Config, c: Consola, canon, destinos: list[str], id_ejec: str | None,
+                         reparar: bool = False) -> bool:
     if not destinos:
         c.tenue("Réplicas: no hay réplicas configuradas (REPLICAS).")
         return True
-    c.titulo("Sincronización de réplicas")
+    c.titulo("Sincronización de réplicas" + (" con reparación (compara todas las columnas)" if reparar else ""))
     paquetes = list(cfg.paquetes.values())
     todo_ok = True
     for nombre in destinos:
         t0 = time.perf_counter()
-        r = esp.sincronizar(canon, nombre, cfg.espejos[nombre], paquetes)
+        r = esp.sincronizar(canon, nombre, cfg.espejos[nombre], paquetes, reparar=reparar)
         c.evento({"ejecucion": id_ejec, "evento": "REPLICA", "destino": nombre, "ok": r.ok, "cargas": r.cargas,
-                  "filas": r.filas, "sobrantes": r.sobrantes, "error": r.error})
+                  "filas": r.filas, "sobrantes": r.sobrantes, "reparadas": r.reparadas, "error": r.error})
         if r.ok:
             det = ", ".join(f"{t.split('.')[-1]} +{r.cargas[t]} cargas/{r.filas[t]} filas" for t in r.cargas)
             c.ok(f"{nombre}: {det} en {time.perf_counter() - t0:.1f}s", 1)
+            for t, n in r.reparadas.items():
+                if n:
+                    c.info(f"{nombre}: {t} · {n} carga(s) distintas al data lake se volvieron a copiar", 2)
             for t, n in r.sobrantes.items():
                 if n:
                     c.aviso(f"{nombre}: {t} tiene {n} carga(s) que el data lake no tiene. Revisar manualmente.", 2)
@@ -361,13 +365,14 @@ def _correr(cfg: Config, c: Consola, t, canon, paq: Paquete, params: dict[str, s
     frenado = freno_tipo = None
     try:
         p.ejecutar(paq, params)
-        p.reintentar_pendientes(cfg.ritmo.espera_diferida_seg)
+        p.reintentar_pendientes(cfg.ritmo.espera_diferida_seg, rondas=cfg.ritmo.rondas_reintento)
     except FrenoEmergencia as e:
         frenado, freno_tipo = str(e), e.tipo
         c.titulo("FRENO DE EMERGENCIA")
         c.error(frenado, 1)
     k = p.cont
     estado = ("DETENIDA" if frenado else
+              "NO_EXISTE" if k.errores == 0 and k.no_existe and not k.exitosas else
               "OK" if k.errores == 0 else ("CON_ERRORES" if k.exitosas else "FALLIDA"))
     return {"id": id_ejec, "p": p, "estado": estado, "frenado": frenado, "freno_tipo": freno_tipo, "t0": t0,
             "previo": previo, "extra": extra}
@@ -384,7 +389,7 @@ def _resumir(c: Consola, t, r: dict, espejos_ok: bool | None) -> dict:
     rd = f" (incl. {p.reintentos_diferidos} reintento(s) diferido(s), {k.recuperadas} recuperada(s))" \
         if p.reintentos_diferidos else ""
     c.info(f"consultas: {total}{rd} · nuevas versiones: {k.nuevas} · sin cambios: {k.sin_cambios} · "
-           f"sin filas: {k.sin_filas} · "
+           f"sin filas: {k.sin_filas} · " + (f"no existe: {k.no_existe} · " if k.no_existe else "") +
            f"errores: {k.errores} · filas insertadas: {k.filas}", 1)
     if p.omitidas:
         c.aviso(f"omitidas por fallo persistente: {len(p.omitidas)} (no se consultaron; sus datos guardados, si los hay, "
@@ -410,7 +415,8 @@ def _resumir(c: Consola, t, r: dict, espejos_ok: bool | None) -> dict:
         c.aviso("Alguna réplica no se sincronizó (ver arriba).", 1)
     c.tenue(f"Log: {c.archivo_log}", 1)
     fin = {"ejecucion": id_ejec, "evento": "FIN", "estado": estado, "duracion_s": round(dur, 1),
-           "nuevas": k.nuevas, "sin_cambios": k.sin_cambios, "sin_filas": k.sin_filas, "errores": k.errores,
+           "nuevas": k.nuevas, "sin_cambios": k.sin_cambios, "sin_filas": k.sin_filas,
+           "no_existe": k.no_existe, "errores": k.errores,
            "recuperadas": k.recuperadas, "consultas": total, "reintentos_diferidos": p.reintentos_diferidos,
            "espera_diferida_s": p.espera_diferida_s, "filas": k.filas,
            "replicas_ok": espejos_ok, "errores_detalle": k.errores_detalle, "freno": frenado,
@@ -436,7 +442,7 @@ def cmd_consultar(cfg: Config, c: Consola, a) -> int:
     estado = r["estado"]
     if estado in ("FALLIDA", "DETENIDA"):
         return FALLIDA
-    return OK if (estado == "OK" and espejos_ok) else CON_ERRORES
+    return OK if (estado in ("OK", "NO_EXISTE") and espejos_ok) else CON_ERRORES
 
 
 def _hora(texto: str) -> str:
@@ -538,7 +544,8 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
         servicio = sum(1 for d in fin["errores_detalle"]
                        if d.rsplit(": ", 1)[-1].split(" ")[0] in TIPOS_DE_SERVICIO)
         return {"estado": estado, "ejecucion": r["id"], "consultas": fin["consultas"], "nuevas": fin["nuevas"],
-                "sin_cambios": fin["sin_cambios"], "sin_filas": fin["sin_filas"], "errores": fin["errores"],
+                "sin_cambios": fin["sin_cambios"], "sin_filas": fin["sin_filas"], "no_existe": fin["no_existe"],
+                "errores": fin["errores"],
                 "errores_servicio": servicio, "filas": fin["filas"], "errores_detalle": fin["errores_detalle"],
                 "duracion_s": fin["duracion_s"], "freno": fin["freno"], "freno_tipo": r["freno_tipo"],
                 "lote": id_lote}
@@ -564,7 +571,8 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
     hechos_antes = total_archivo - len(por_hacer)
 
     def al_avanzar(i: int, n: int, r: dict, faltan_s: float) -> None:
-        marca = {"OK": "✔", "CON_ERRORES": "⚠", "FALLIDA": "✖", "DETENIDA": "✖", "BD": "✖"}.get(r["estado"], "·")
+        marca = {"OK": "✔", "NO_EXISTE": "∅", "CON_ERRORES": "⚠", "FALLIDA": "✖", "DETENIDA": "✖",
+                 "BD": "✖"}.get(r["estado"], "·")
         fin_aprox = datetime.now() + timedelta(seconds=faltan_s)
         c.titulo(f"{lt.barra(hechos_antes + i, total_archivo)} · {marca} {r['valor']} {r['estado']} · "
                  f"{r['consultas']} consultas · {r['duracion_s']:.0f}s · faltan ~{lt.duracion(faltan_s)} "
@@ -625,7 +633,7 @@ def cmd_espejo(cfg: Config, c: Consola, a) -> int:
             raise ErrorConfig(f"La réplica '{d}' no está en REPLICAS ({', '.join(cfg.espejos) or 'vacío'}).")
     canon = _canon(cfg, c)
     repo.tomar_candado(canon)
-    ok = _sincronizar_espejos(cfg, c, canon, destinos, None)
+    ok = _sincronizar_espejos(cfg, c, canon, destinos, None, reparar=a.reparar)
     canon.close()
     return OK if ok else CON_ERRORES
 
@@ -634,6 +642,7 @@ def cmd_verificar(cfg: Config, c: Consola, a) -> int:
     paquetes = list(cfg.paquetes.values())
     canon = _canon(cfg, c)
     ref = esp.huella(canon, paquetes)
+    completo_ref = {p.tabla: esp.huella_cargas(canon, p) for p in paquetes if p.tabla} if a.completo else {}
     c.titulo("Verificación de consistencia data lake ↔ réplicas")
     for t, (filas, cargas, _) in ref.items():
         c.info(f"data lake {t}: {filas} filas · {cargas} cargas", 1)
@@ -650,8 +659,28 @@ def cmd_verificar(cfg: Config, c: Consola, a) -> int:
             c.error(f"{nombre}: {e}", 1)
             continue
         dif = [t for t in ref if ref[t] != h.get(t)]
-        if not dif:
-            c.ok(f"{nombre}: idéntica al data lake", 1)
+        columnas_distintas = {}
+        if a.completo and not dif:   # mismas cargas: comparar todas las columnas de cada una
+            try:
+                conn = repo.conectar(dsn, nombre)
+                for p in paquetes:
+                    if p.tabla:
+                        hc, he = completo_ref[p.tabla], esp.huella_cargas(conn, p)
+                        n = sum(1 for k in hc if hc[k] != he.get(k))
+                        if n:
+                            columnas_distintas[p.tabla] = n
+                conn.close()
+            except repo.ErrorBD as e:
+                todo_ok = False
+                c.error(f"{nombre}: {e}", 1)
+                continue
+        if not dif and not columnas_distintas:
+            c.ok(f"{nombre}: idéntica al data lake" + (" (todas las columnas)" if a.completo else ""), 1)
+        elif not dif:
+            todo_ok = False
+            c.error(f"{nombre}: mismas cargas pero con columnas distintas: "
+                    + ", ".join(f"{t} {n} carga(s)" for t, n in columnas_distintas.items()), 1)
+            c.info(f"Qué hacer: consumo replicar --destino {nombre} --reparar", 2)
         else:
             todo_ok = False
             c.error(f"{nombre}: difiere en {', '.join(dif)}", 1)
@@ -783,6 +812,46 @@ def cmd_barrido(cfg: Config, c: Consola, a) -> int:
     return OK if not total else CON_ERRORES
 
 
+def cmd_coherencia(cfg: Config, c: Consola, a) -> int:
+    """SOLO LECTURA: columnas tipadas vs mapeo actual de raw_data; con --sql escribe la corrección."""
+    from consumo import coherencia as coh
+    paquetes = [p for p in cfg.paquetes.values() if p.tabla]
+    if a.base in (None, "datalake"):
+        conn, nombre = _canon(cfg, c), "data lake"
+    else:
+        if a.base not in cfg.espejos:
+            raise ErrorConfig(f"--base: '{a.base}' no está en REPLICAS ({', '.join(cfg.espejos) or 'vacío'}).")
+        conn, nombre = repo.conectar(cfg.espejos[a.base], a.base), f"réplica {a.base}"
+        repo.verificar_tablas(conn, a.base, paquetes)
+    c.titulo(f"Coherencia de columnas con raw_data · {nombre} · "
+             + ("todas las filas" if a.todas else "filas con columnas NULL (--todas para revisar todo)"))
+    revisiones = []
+    try:
+        for p in paquetes:
+            r = coh.revisar(conn, p, a.todas)
+            revisiones.append(r)
+            if not r.diferencias:
+                c.ok(f"{r.tabla}: {r.filas_revisadas} fila(s) revisadas, coherentes", 1)
+                continue
+            c.aviso(f"{r.tabla}: {len(r.diferencias)} valor(es) distintos al mapeo actual "
+                    f"({r.filas_revisadas} fila(s) revisadas)", 1)
+            for (col, antes, despues), n in r.formas.most_common(15):
+                c.info(f"{col}: {antes} → {despues} · {n}", 2)
+    finally:
+        conn.close()
+    total = sum(len(r.diferencias) for r in revisiones)
+    if total and a.sql:
+        ruta = Path(a.sql)
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(coh.sql_correccion(paquetes, revisiones, f"{datetime.now():%Y-%m-%d %H:%M}"),
+                        encoding="utf-8")
+        c.info(f"SQL de corrección: {ruta} (revisarlo y ejecutarlo con psql en el data lake y en cada réplica)", 1)
+    elif total:
+        c.info("Para generar la corrección: consumo coherencia --sql logs/coherencia.sql", 1)
+    c.tenue("Solo lectura: no se modificó nada.", 1)
+    return OK if not total else CON_ERRORES
+
+
 def cmd_estado(cfg: Config, c: Consola, a) -> int:
     canon = _canon(cfg, c)
     c.titulo("Estado de las tablas en el data lake")
@@ -864,10 +933,20 @@ def construir_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("replicar", help="sincroniza réplicas manualmente (reintento; también repara huecos)")
     s.add_argument("--destino", help="solo esta réplica (por defecto todas)")
+    s.add_argument("--reparar", action="store_true",
+                   help="además vuelve a copiar las cargas que la réplica tiene con alguna columna distinta "
+                        "(p. ej. tras aplicar en el data lake una corrección de `consumo coherencia`)")
 
     sub.add_parser("conexiones", help="prueba la conexión, tablas y permisos del data lake y cada réplica (.env)")
-    sub.add_parser("verificar", help="compara data lake vs réplicas")
+    s = sub.add_parser("verificar", help="compara data lake vs réplicas")
+    s.add_argument("--completo", action="store_true",
+                   help="compara además todas las columnas de cada carga (más lento)")
     sub.add_parser("estado", help="filas, claves y versiones por tabla")
+    s = sub.add_parser("coherencia", help="SOLO LECTURA: columnas tipadas vs raw_data según paquetes.toml; "
+                                          "con --sql escribe el SQL de corrección (no lo ejecuta)")
+    s.add_argument("--base", help="'datalake' (def.) o el nombre de una réplica de REPLICAS")
+    s.add_argument("--todas", action="store_true", help="revisar todas las filas (más lento)")
+    s.add_argument("--sql", metavar="ARCHIVO", help="escribir aquí el SQL de corrección")
     s = sub.add_parser("barrido", help="SOLO LEE logs/: qué quedó capturado por evento y listas mínimas de "
                                        "consultas fallidas para repetir con `lote` (no consulta ni toca la BD)")
     s.add_argument("--prioridad", metavar="ARCHIVO", help="códigos de evento (uno por línea) que van primero")
@@ -881,7 +960,7 @@ def construir_parser() -> argparse.ArgumentParser:
 
 COMANDOS = {"paquetes": cmd_paquetes, "ddl": cmd_ddl, "diccionario": cmd_diccionario,"probar": cmd_probar, "explorar": cmd_explorar, "consultar": cmd_consultar, "lote": cmd_lote,
             "replicar": cmd_espejo, "conexiones": cmd_conexiones, "verificar": cmd_verificar, "estado": cmd_estado,
-            "barrido": cmd_barrido}
+            "barrido": cmd_barrido, "coherencia": cmd_coherencia}
 
 
 def main(argv: list[str] | None = None) -> int:

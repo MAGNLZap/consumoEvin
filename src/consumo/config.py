@@ -11,7 +11,8 @@ from pathlib import Path
 from consumo.ritmo import Ritmo
 
 RAIZ = Path(__file__).resolve().parents[2]
-TIPOS = {"text", "integer", "bigint", "numeric", "boolean", "date", "timestamp", "timestamptz"}
+# coordenada / altitud: en la BD son numeric; solo cambia cómo se lee el texto de la fuente (ver modelo.convertir)
+TIPOS = {"text", "integer", "bigint", "numeric", "boolean", "date", "timestamp", "timestamptz", "coordenada", "altitud"}
 IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
@@ -62,6 +63,9 @@ class Paquete:
     tabla: str | None = None                 # sin tabla: solo se consulta e informa (estructura aún no definida)
     clave: tuple[tuple[str, str], ...] = ()  # (parámetro de entrada, columna) que identifica la consulta
     columnas: tuple[Columna, ...] = ()
+    # pares de campos que la fuente puede enviar con los nombres cruzados: en cada fila se asignan según la
+    # forma del valor (el que convierte al tipo de la columna), no según el nombre
+    intercambiables: tuple[tuple[str, str], ...] = ()
 
     def columna_clave(self, parametro: str) -> str:
         return dict(self.clave)[parametro]
@@ -141,6 +145,12 @@ def cargar_paquetes(ruta: Path) -> dict[int, Paquete]:
             reservadas = {"version", "created_at", "row_num", "content_hash", "raw_data"}
             if reservadas & set(nombres):
                 raise ErrorConfig(f"{donde}: {sorted(reservadas & set(nombres))} están reservadas para la metadata del proceso.")
+        intercambiables = []
+        for par in p.get("intercambiables", []):
+            campos = {c.campo for c in columnas}
+            if len(par) != 2 or par[0] == par[1] or not set(par) <= campos:
+                raise ErrorConfig(f"{donde}: 'intercambiables' son pares de campos mapeados en 'columnas': {par}")
+            intercambiables.append((par[0], par[1]))
 
         paquetes[codigo] = Paquete(
             codigo=codigo,
@@ -151,6 +161,7 @@ def cargar_paquetes(ruta: Path) -> dict[int, Paquete]:
             tabla=tabla,
             clave=tuple(clave),
             columnas=tuple(columnas),
+            intercambiables=tuple(intercambiables),
         )
     for p in paquetes.values():
         for c in p.cascada:
@@ -226,17 +237,20 @@ def _ritmo(e) -> Ritmo:
             max_por_minuto=int(e("RITMO_MAX_POR_MIN", "120")),
             reintentos=int(e("RITMO_REINTENTOS", "2")),
             freno_errores=int(e("RITMO_FRENO_ERRORES", "5")),
-            espera_diferida_seg=float(e("RITMO_ESPERA_DIFERIDA_SEG", "60")),
+            espera_diferida_seg=float(e("RITMO_ESPERA_DIFERIDA_SEG", "20")),
+            rondas_reintento=int(e("RITMO_RONDAS_REINTENTO", "3")),
             pausa_freno_seg=float(e("RITMO_PAUSA_FRENO_SEG", "60")),
             paralelo_max=int(e("RITMO_PARALELO_MAX", "1")),
         )
     except ValueError as ex:
         raise ErrorConfig(f"Valor inválido en RITMO_PAUSA_SEG / RITMO_MAX_POR_MIN / RITMO_REINTENTOS / "
-                          f"RITMO_FRENO_ERRORES / RITMO_ESPERA_DIFERIDA_SEG / RITMO_PAUSA_FRENO_SEG / "
-                          f"RITMO_PARALELO_MAX: {ex}") from ex
+                          f"RITMO_FRENO_ERRORES / RITMO_ESPERA_DIFERIDA_SEG / RITMO_RONDAS_REINTENTO / "
+                          f"RITMO_PAUSA_FRENO_SEG / RITMO_PARALELO_MAX: {ex}") from ex
     if (r.pausa_seg < 0.1 or r.max_por_minuto < 1 or r.max_por_minuto > 300 or r.freno_errores < 1
-            or r.espera_diferida_seg < 10 or r.pausa_freno_seg < 10 or not 1 <= r.paralelo_max <= 3):
+            or r.espera_diferida_seg < 10 or not 1 <= r.rondas_reintento <= 5 or r.pausa_freno_seg < 10
+            or not 1 <= r.paralelo_max <= 3):
         raise ErrorConfig("Ritmo fuera de rango seguro: RITMO_PAUSA_SEG >= 0.1, 1 <= RITMO_MAX_POR_MIN <= 300, "
-                          "RITMO_FRENO_ERRORES >= 1, RITMO_ESPERA_DIFERIDA_SEG >= 10, RITMO_PAUSA_FRENO_SEG >= 10, "
+                          "RITMO_FRENO_ERRORES >= 1, RITMO_ESPERA_DIFERIDA_SEG >= 10, "
+                          "1 <= RITMO_RONDAS_REINTENTO <= 5, RITMO_PAUSA_FRENO_SEG >= 10, "
                           "1 <= RITMO_PARALELO_MAX <= 3.")
     return r

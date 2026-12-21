@@ -49,6 +49,8 @@ def _normal(texto: str) -> str:
 def categoria(ev: dict) -> str:
     if ev.get("resultado") in EXITOSAS:
         return "OK"
+    if ev.get("resultado") == "NO_EXISTE":   # desde 21-12-2026 el proceso lo registra así
+        return "NO_EXISTE"
     tipo, fault = ev.get("error_tipo"), str(ev.get("fault_code") or "")
     msg = _normal(str(ev.get("error") or ""))
     if tipo == "FAULT" and ("NO EXISTE" in msg or "NO DEVOLVIO DATOS" in msg):

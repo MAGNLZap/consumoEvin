@@ -198,7 +198,7 @@ class Plan:
 
 
 def planificar(eventos: dict[str, Evento], prioridad: list[str] | None = None,
-               incluir_fuente: bool = False) -> Plan:
+               incluir_fuente: bool = False, solo_prioridad: bool = False) -> Plan:
     cats = set(RECUPERABLES) | ({"SIN_RESPUESTA", "FUENTE", "OTRO"} if incluir_fuente else set())
     prioridad = prioridad or []
     pos = {v: i for i, v in enumerate(prioridad)}
@@ -208,6 +208,8 @@ def planificar(eventos: dict[str, Evento], prioridad: list[str] | None = None,
     listas: dict[int, list[str]] = {p: [] for p in PAQUETES}
     motivo: dict[tuple[int, str], str] = {}
     for cod in orden:
+        if solo_prioridad and cod not in pos:   # el plan solo con la lista; el CSV sigue mostrando todos
+            continue
         pend = sorted(eventos[cod].pendientes(cats), key=lambda c: CATEGORIAS.index(c.categoria))  # BD primero
         con_8144 = any(c.paquete == 8144 for c in pend)
         for paq in PAQUETES:

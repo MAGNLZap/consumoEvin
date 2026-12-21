@@ -126,3 +126,12 @@ def test_nunca_respondio_en_2_dias_es_falla_de_la_fuente(tmp_path):
     assert plan.listas[8145] == ["2026-2", "2026-3"] or sorted(plan.listas[8145]) == ["2026-2", "2026-3"]
     assert ev["2026-1"].situacion() == "SOLO_FALLA_DE_FUENTE"
     assert "2026-1" in br.planificar(ev, incluir_fuente=True).listas[8145]
+
+
+def test_solo_prioridad_limita_el_plan(tmp_path):
+    escenario(tmp_path)
+    ev = br.agrupar(br.leer_consultas(tmp_path))
+    todo = br.planificar(ev, ["2026-2"])
+    solo = br.planificar(ev, ["2026-2"], solo_prioridad=True)
+    assert "2026-1" in todo.listas[8145] and solo.listas[8145] == []
+    assert solo.listas[8144] == ["2026-2"] and set(solo.orden_eventos) == set(todo.orden_eventos)

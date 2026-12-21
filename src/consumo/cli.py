@@ -755,7 +755,10 @@ def cmd_barrido(cfg: Config, c: Consola, a) -> int:
             raise ErrorConfig(str(e)) from e
     eventos = br.agrupar(consultas)
     lotes = br.estado_lotes(cfg.dir_logs)
-    plan = br.planificar(eventos, prioridad, a.incluir_fuente)
+    if a.solo_prioridad and not prioridad:
+        c.error("--solo-prioridad requiere --prioridad ARCHIVO", 0)
+        return CON_ERRORES
+    plan = br.planificar(eventos, prioridad, a.incluir_fuente, solo_prioridad=a.solo_prioridad)
 
     c.titulo(f"Barrido de errores · {len(consultas)} consultas distintas en logs · {len(eventos)} evento(s)")
     por_paq: dict = {}
@@ -958,6 +961,8 @@ def construir_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("barrido", help="SOLO LEE logs/: qué quedó capturado por evento y listas mínimas de "
                                        "consultas fallidas para repetir con `lote` (no consulta ni toca la BD)")
     s.add_argument("--prioridad", metavar="ARCHIVO", help="códigos de evento (uno por línea) que van primero")
+    s.add_argument("--solo-prioridad", action="store_true",
+                   help="el plan solo incluye los eventos de --prioridad (sin esto, el resto va después)")
     s.add_argument("--incluir-fuente", action="store_true",
                    help="sumar también las fallas de la fuente: fault 13/14, otros faults y lo que nunca "
                         "respondió en 2+ días (suelen repetirse)")

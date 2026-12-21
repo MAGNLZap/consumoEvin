@@ -126,9 +126,10 @@ def sql_correccion(paquetes: list[Paquete], revisiones: list[Revision], generado
          f"{len(por_tabla)} tabla(s).",
          "-- Solo cambia columnas tipadas; NO toca raw_data, version, row_num, created_at ni content_hash.",
          "-- Cada valor se cambia solo si la columna todavía tiene el valor anterior: repetirlo no hace nada.",
-         "-- Ejecutar con psql en el data lake Y en cada réplica (replicar no reescribe versiones existentes):",
+         "-- Ejecutar con psql SOLO en el data lake:",
          "--     psql \"<cadena de conexión>\" -f este_archivo.sql",
-         "-- Después: `consumo coherencia` (y `--base <réplica>`) debe informar 0 diferencias.",
+         "-- Después: `consumo coherencia` debe informar 0 diferencias; luego `consumo replicar --reparar`",
+         "-- lleva la corrección a las réplicas y `consumo verificar --completo` lo comprueba.",
          "-- Contiene valores de las tablas (claves y datos corregidos): no compartir.",
          "\\set ON_ERROR_STOP on", "BEGIN;",
          "CREATE TEMP TABLE _coherencia (tabla text, clave text, version integer, row_num integer, "

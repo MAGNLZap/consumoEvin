@@ -147,10 +147,14 @@ El `replicar` normal y el `verificar` normal solo comparan (clave, versión, `co
 ### 3d. Barrido de errores: qué falta y repetir solo eso
 
 ```powershell
-.\.venv\Scripts\consumo barrido                                  # solo lee logs/: no consulta ni toca la BD
-.\.venv\Scripts\consumo barrido --prioridad lotes\prioridad.txt  # esos eventos primero, en su orden
-.\.venv\Scripts\consumo barrido --incluir-fuente                 # suma también los fault 13/14
+.\.venv\Scripts\consumo barrido --prioridad lotes\prioridad.txt  # RECOMENDADO: lee el data lake (solo lectura)
+.\.venv\Scripts\consumo barrido --prioridad lotes\prioridad.txt --incluir-fuente   # suma las fallas conocidas de la fuente
+.\.venv\Scripts\consumo barrido                                  # todos los eventos de logs/ (sin BD)
 ```
+
+Con `--prioridad`, la verdad es el **data lake**: por cada evento de la lista revisa si está la cabecera (8145), los núcleos de su versión vigente (8144) y qué núcleos no tienen ningún miembro cargado (8143). Lo que falta va a listas para `lote`. Los logs de la máquina, si existen, solo sirven para no repetir respuestas definitivas («no existe», la fuente respondió sin datos, falla persistente de la fuente); si se corre en otra máquina sin logs, lo que falta se consulta igual y no se pierde nada. Situación por evento: `COMPLETO`, `POR_BARRER`, `SIN_DATOS` (nada en el data lake), `SOLO_FALLA_DE_FUENTE`, `NO_EXISTE`.
+
+Flujo diario: `lote prioridad.txt` → `barrido --prioridad prioridad.txt` → `lote` con las listas que indique → repetir el barrido hasta que el plan quede en 0.
 
 - Toma la **última respuesta de cada consulta** en `logs/procesos_*.jsonl`: lo que falló y luego se recuperó (reintento diferido, relanzar, un barrido anterior) cuenta como capturado y **no se repite**.
 - Clasifica lo pendiente: **BD** (respondió y no se guardó: va primero), **servicio** (red, HTTP, respuesta vacía), **momentáneo** (fault 05, filas vacías) y **fuente** (fault 13/14: solo con `--incluir-fuente`).

@@ -267,3 +267,125 @@ def escribir(plan: Plan, eventos: dict[str, Evento], lotes: dict[str, dict], car
                         *(0 for _ in CATEGORIAS), "", "", 0, 0, ""])
     rutas["eventos"] = r
     return rutas
+
+
+# ------------------------------------------------------------------ barrido desde el data lake (fuente de verdad)
+
+@dataclass
+class EstadoEvento:
+    """Lo que el data lake tiene de un evento y qué falta consultar. `motivo_*`: por qué falta (si se sabe)."""
+    codigo: str
+    cabecera: bool = False
+    nucleos: int = 0
+    sin_miembros: list[str] = field(default_factory=list)   # núcleos vigentes sin ninguna fila en miembros
+    motivo_cabecera: str = ""      # "" si está | FALTA | FUENTE | NO_EXISTE | SIN_FILAS
+    motivo_nucleos: str = ""
+    motivo_miembros: Counter = field(default_factory=Counter)
+    repetir_miembros: list[str] = field(default_factory=list)
+
+    @property
+    def situacion(self) -> str:
+        motivos = [self.motivo_cabecera, self.motivo_nucleos, *self.motivo_miembros.elements()]
+        if "FALTA" in motivos:
+            return "POR_BARRER" if self.cabecera or self.nucleos else "SIN_DATOS"
+        if self.motivo_cabecera == "NO_EXISTE" and self.motivo_nucleos in ("NO_EXISTE", "SIN_FILAS"):
+            return "NO_EXISTE"
+        if "FUENTE" in motivos:
+            return "SOLO_FALLA_DE_FUENTE"
+        return "COMPLETO"
+
+
+def leer_bd(conn, tablas: dict[int, str], codigos: list[str]) -> dict[str, EstadoEvento]:
+    """Solo lectura. Por evento: ¿hay cabecera (8145)?, núcleos de la versión vigente del evento (8144, clave
+    codigo_evento) y cuáles no tienen ninguna fila en miembros (8143, clave nucleo_familiar_id)."""
+    t45, t44, t43 = tablas[8145], tablas[8144], tablas[8143]
+    out = {cod: EstadoEvento(cod) for cod in codigos}
+    with conn.transaction():
+        conn.execute("SET TRANSACTION READ ONLY")
+        for (cod,) in conn.execute(f"SELECT DISTINCT codigo_evento FROM {t45} WHERE codigo_evento = ANY(%s)",
+                                   (codigos,)):
+            out[cod].cabecera = True
+        filas = conn.execute(
+            f"""WITH v AS (SELECT codigo_evento, max(version) AS version FROM {t44}
+                           WHERE codigo_evento = ANY(%s) GROUP BY codigo_evento),
+                     n AS (SELECT DISTINCT t.codigo_evento, t.nucleo_familiar_id FROM {t44} t
+                           JOIN v ON v.codigo_evento = t.codigo_evento AND v.version = t.version
+                           WHERE t.nucleo_familiar_id IS NOT NULL)
+                SELECT n.codigo_evento, n.nucleo_familiar_id::text,
+                       EXISTS (SELECT 1 FROM {t43} m WHERE m.nucleo_familiar_id = n.nucleo_familiar_id)
+                FROM n ORDER BY 1, 2""", (codigos,)).fetchall()
+    for cod, nucleo, con_miembros in filas:
+        e = out[cod]
+        e.nucleos += 1
+        if not con_miembros:
+            e.sin_miembros.append(nucleo)
+    return out
+
+
+def _motivo(consultas: dict[str, Consulta], clave: str, incluir_fuente: bool) -> str:
+    """Por qué falta algo que no está en la BD, según la última respuesta en logs (si hay logs).
+    Sin registro → FALTA (se consulta). Una respuesta buena sin filas → SIN_FILAS (la fuente no tiene datos)."""
+    c = consultas.get(clave)
+    if c is None:
+        return "FALTA"
+    cat = c.categoria
+    if cat == "NO_EXISTE":
+        return "NO_EXISTE"
+    if cat == "OK":
+        # SIN_FILAS: respondió sin datos. Otra respuesta buena pero sin filas en la BD → se vuelve a consultar
+        return "SIN_FILAS" if c.ultima.get("resultado") == "SIN_FILAS" else "FALTA"
+    if cat in ("SIN_RESPUESTA", "FUENTE", "OTRO") and not incluir_fuente:
+        return "FUENTE"
+    return "FALTA"
+
+
+@dataclass
+class PlanBD:
+    eventos: list[EstadoEvento]
+    listas: dict[int, list[str]]
+
+
+def planificar_bd(estado: dict[str, EstadoEvento], prioridad: list[str], consultas: dict[str, Consulta],
+                  incluir_fuente: bool = False) -> PlanBD:
+    listas: dict[int, list[str]] = {p: [] for p in PAQUETES}
+    eventos = []
+    for cod in prioridad:
+        e = estado[cod]
+        if not e.cabecera:
+            e.motivo_cabecera = _motivo(consultas, f"8145|codigoEvento={cod}", incluir_fuente)
+        if not e.nucleos:
+            e.motivo_nucleos = _motivo(consultas, f"8144|codigoEvento={cod}", incluir_fuente)
+        for n in e.sin_miembros:
+            m = _motivo(consultas, f"8143|nucleoFamiliarId={n}", incluir_fuente)
+            e.motivo_miembros[m] += 1
+            if m == "FALTA":
+                e.repetir_miembros.append(n)
+        if e.motivo_cabecera == "FALTA":
+            listas[8145].append(cod)
+        if e.motivo_nucleos == "FALTA":
+            listas[8144].append(cod)      # su cascada trae los miembros
+        listas[8143].extend(e.repetir_miembros)
+        eventos.append(e)
+    return PlanBD(eventos, listas)
+
+
+def escribir_bd(plan: PlanBD, carpeta: Path, marca: str) -> dict[str, Path]:
+    carpeta.mkdir(parents=True, exist_ok=True)
+    rutas: dict[str, Path] = {}
+    for paq, valores in plan.listas.items():
+        if valores:
+            r = carpeta / f"barrido_{marca}_{paq}.txt"
+            r.write_text("".join(v + "\n" for v in valores), encoding="utf-8")
+            rutas[str(paq)] = r
+    r = carpeta / f"barrido_{marca}_eventos.csv"
+    with r.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["codigo_evento", "situacion", "cabecera_8145", "nucleos_8144", "nucleos_sin_miembros",
+                    "miembros_a_repetir", "miembros_sin_filas_en_fuente", "miembros_falla_fuente"])
+        for e in plan.eventos:
+            w.writerow([e.codigo, e.situacion, "sí" if e.cabecera else e.motivo_cabecera.lower(),
+                        e.nucleos if e.nucleos else e.motivo_nucleos.lower(), len(e.sin_miembros),
+                        len(e.repetir_miembros), e.motivo_miembros["SIN_FILAS"] + e.motivo_miembros["NO_EXISTE"],
+                        e.motivo_miembros["FUENTE"]])
+    rutas["eventos"] = r
+    return rutas

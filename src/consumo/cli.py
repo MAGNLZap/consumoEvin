@@ -740,9 +740,73 @@ def cmd_conexiones(cfg: Config, c: Consola, a) -> int:
     return OK
 
 
+def _barrido_bd(cfg: Config, c: Consola, a, prioridad: list[str]) -> int:
+    """Barrido desde el data lake (fuente de verdad): qué falta de cada evento de la lista. Solo lectura.
+    Los logs, si existen, solo sirven para no repetir respuestas definitivas (no existe, sin datos, falla de
+    la fuente); sin logs, lo que falta se vuelve a consultar: nunca se pierde información."""
+    tablas = {p: cfg.paquetes[p].tabla for p in br.PAQUETES}
+    canon = _canon(cfg, c)
+    try:
+        estado = br.leer_bd(canon, tablas, list(dict.fromkeys(prioridad)))
+    finally:
+        canon.close()
+    consultas = br.leer_consultas(cfg.dir_logs) if Path(cfg.dir_logs).exists() else {}
+    plan = br.planificar_bd(estado, list(dict.fromkeys(prioridad)), consultas, a.incluir_fuente)
+    ev = plan.eventos
+
+    c.titulo(f"Barrido desde el data lake · {len(ev)} evento(s) de {a.prioridad} · solo lectura")
+    c.tenue(f"Logs para clasificar lo que falta: {len(consultas)} consultas registradas en esta máquina"
+            + ("" if consultas else " (sin logs: todo lo que falta se vuelve a consultar)"), 1)
+    m45 = Counter(e.motivo_cabecera for e in ev if not e.cabecera)
+    m44 = Counter(e.motivo_nucleos for e in ev if not e.nucleos)
+    m43 = sum((e.motivo_miembros for e in ev), Counter())
+
+    def detalle(m: Counter) -> str:
+        nombres = {"FALTA": "por consultar", "FUENTE": "falla de la fuente", "NO_EXISTE": "no existe",
+                   "SIN_FILAS": "la fuente no tiene datos"}
+        return " (" + " · ".join(f"{nombres[k]} {n}" for k, n in m.most_common()) + ")" if m else ""
+    c.info(f"8145 cabecera: {sum(e.cabecera for e in ev)} cargadas · {sum(m45.values())} faltan{detalle(m45)}", 1)
+    c.info(f"8144 núcleos: {sum(e.nucleos for e in ev)} núcleos vigentes en {sum(1 for e in ev if e.nucleos)} "
+           f"evento(s) · {sum(m44.values())} evento(s) sin núcleos{detalle(m44)}", 1)
+    c.info(f"8143 miembros: {sum(len(e.sin_miembros) for e in ev)} núcleo(s) sin miembros cargados{detalle(m43)}", 1)
+    sit = Counter(e.situacion for e in ev)
+    c.info("Eventos: " + " · ".join(f"{k.lower().replace('_', ' ')} {v}" for k, v in sit.most_common()), 1)
+
+    marca = datetime.now().strftime("%Y%m%d-%H%M")
+    rutas = br.escribir_bd(plan, Path(cfg.dir_logs) / "barrido", marca)
+    total = sum(len(v) for v in plan.listas.values())
+    c.titulo(f"Plan: {total} consulta(s)"
+             + ("" if a.incluir_fuente else " (sin fallas conocidas de la fuente; --incluir-fuente las suma)"))
+    if not total:
+        c.ok("Nada que consultar: el data lake tiene todo lo que la fuente entrega para esta lista.", 1)
+    pasos = [(8145, "--paquete 8145 --sin-cascada", "cabeceras que faltan"),
+             (8144, f"--paquete 8144 --saltar-horas {a.saltar_horas:g}", "eventos sin núcleos (su cascada trae los miembros)"),
+             (8143, "--paquete 8143", "núcleos sin miembros")]
+    n = 0
+    for paq, opciones, nota in pasos:
+        if plan.listas[paq]:
+            n += 1
+            c.info(f"{n}) {paq}: {len(plan.listas[paq])} · {nota}", 1)
+            c.info(f"consumo lote {rutas[str(paq)]} {opciones}", 2)
+    c.info(f"Detalle por evento (Excel): {rutas['eventos']}", 1)
+    c.tenue("Solo lectura: no consultó DINARDAP ni modificó la BD. Tras correr los lotes, repetir este barrido.", 1)
+    c.evento({"evento": "BARRIDO_BD", "eventos": len(ev), "situaciones": dict(sit),
+              "a_repetir": {str(p): len(v) for p, v in plan.listas.items()}, "incluir_fuente": a.incluir_fuente})
+    return OK if not total else CON_ERRORES
+
+
 def cmd_barrido(cfg: Config, c: Consola, a) -> int:
-    """Solo lee logs/: qué quedó capturado, qué falló y listas mínimas para volver a consultar con `lote`."""
-    desde = datetime.fromisoformat(a.desde).astimezone() if a.desde else None
+    """Con --prioridad: desde el data lake (ver _barrido_bd). Sin ella, o con --solo-logs: solo lee logs/."""
+    if a.prioridad and not a.solo_logs:
+        try:
+            prioridad = br.leer_prioridad(Path(a.prioridad))
+        except FileNotFoundError as e:
+            raise ErrorConfig(str(e)) from e
+        if not cfg.db_canon:
+            raise ErrorConfig("El barrido con --prioridad lee el data lake: falta DATALAKE_DSN en el .env "
+                              "(o usar --solo-logs).")
+        return _barrido_bd(cfg, c, a, prioridad)
+    desde =datetime.fromisoformat(a.desde).astimezone() if a.desde else None
     consultas = br.leer_consultas(cfg.dir_logs, desde)
     if not consultas:
         raise ErrorConfig(f"No hay consultas registradas en {cfg.dir_logs}/procesos_*.jsonl"
@@ -755,10 +819,8 @@ def cmd_barrido(cfg: Config, c: Consola, a) -> int:
             raise ErrorConfig(str(e)) from e
     eventos = br.agrupar(consultas)
     lotes = br.estado_lotes(cfg.dir_logs)
-    if a.solo_prioridad and not prioridad:
-        c.error("--solo-prioridad requiere --prioridad ARCHIVO", 0)
-        return CON_ERRORES
-    plan = br.planificar(eventos, prioridad, a.incluir_fuente, solo_prioridad=a.solo_prioridad)
+    # con --prioridad el plan es solo esa lista (decisión del usuario, 21-12-2026); --con-resto suma el resto
+    plan = br.planificar(eventos, prioridad, a.incluir_fuente, solo_prioridad=bool(prioridad) and not a.con_resto)
 
     c.titulo(f"Barrido de errores · {len(consultas)} consultas distintas en logs · {len(eventos)} evento(s)")
     por_paq: dict = {}
@@ -778,9 +840,10 @@ def cmd_barrido(cfg: Config, c: Consola, a) -> int:
                 "salieron de una cascada).", 2)
     if prioridad:
         en = [v for v in prioridad if v in eventos]
-        completos = sum(1 for v in en if eventos[v].situacion() == "COMPLETO")
-        c.info(f"Lista de prioridad: {len(prioridad)} evento(s) · completos {completos} · con pendientes "
-               f"{len(en) - completos} · nunca consultados {len(plan.sin_consultar)}", 1)
+        sit = Counter(eventos[v].situacion() for v in en)
+        c.info(f"Lista de prioridad: {len(prioridad)} evento(s) · completos {sit['COMPLETO']} · "
+               f"por barrer {sit['POR_BARRER']} · solo falla de la fuente {sit['SOLO_FALLA_DE_FUENTE']} · "
+               f"no existe {sit['NO_EXISTE']} · nunca consultados {len(plan.sin_consultar)}", 1)
     a_medias = [v for v, r in lotes.items() if r.get("estado") in lt.PENDIENTES]
     if a_medias:
         c.aviso(f"{len(a_medias)} valor(es) quedaron a medias en algún lote (DETENIDA/BD): relanzar ese lote "
@@ -958,11 +1021,15 @@ def construir_parser() -> argparse.ArgumentParser:
     s.add_argument("--base", help="'datalake' (def.) o el nombre de una réplica de REPLICAS")
     s.add_argument("--todas", action="store_true", help="revisar todas las filas (más lento)")
     s.add_argument("--sql", metavar="ARCHIVO", help="escribir aquí el SQL de corrección")
-    s = sub.add_parser("barrido", help="SOLO LEE logs/: qué quedó capturado por evento y listas mínimas de "
-                                       "consultas fallidas para repetir con `lote` (no consulta ni toca la BD)")
-    s.add_argument("--prioridad", metavar="ARCHIVO", help="códigos de evento (uno por línea) que van primero")
-    s.add_argument("--solo-prioridad", action="store_true",
-                   help="el plan solo incluye los eventos de --prioridad (sin esto, el resto va después)")
+    s = sub.add_parser("barrido", help="qué falta por evento y listas mínimas para `lote`: con --prioridad lee el "
+                                       "data lake (solo lectura); sin ella, solo logs/. No consulta DINARDAP")
+    s.add_argument("--prioridad", metavar="ARCHIVO",
+                   help="códigos de evento (uno por línea): revisa en el DATA LAKE qué falta de cada uno "
+                        "(solo lectura); los logs solo clasifican lo que falta")
+    s.add_argument("--solo-logs", action="store_true",
+                   help="con --prioridad, usar solo logs/ como antes (sin leer la BD)")
+    s.add_argument("--con-resto", action="store_true",
+                   help="con --prioridad, sumar después los demás eventos de los logs")
     s.add_argument("--incluir-fuente", action="store_true",
                    help="sumar también las fallas de la fuente: fault 13/14, otros faults y lo que nunca "
                         "respondió en 2+ días (suelen repetirse)")

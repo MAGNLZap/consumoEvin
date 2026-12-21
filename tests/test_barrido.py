@@ -96,7 +96,13 @@ def test_comando_solo_lee_logs_y_escribe_listas(tmp_path, monkeypatch, capsys):
     (tmp_path / "prio.txt").write_text("codigo\n2026-2\n", encoding="utf-8")
     monkeypatch.setenv("DIR_LOGS", str(tmp_path))
     monkeypatch.setenv("DATALAKE_DSN", "")
-    assert main(["barrido", "--prioridad", str(tmp_path / "prio.txt")]) == 1   # hay pendientes
+    # con --prioridad el plan es solo la lista: el evento 2026-2 tiene su 8144 pendiente
+    assert main(["barrido", "--prioridad", str(tmp_path / "prio.txt"), "--solo-logs"]) == 1   # hay pendientes
+    solo = {p.name.split("_", 2)[-1] for p in (tmp_path / "barrido").iterdir()}
+    assert solo == {"8144.txt", "eventos.csv"}
+    for p in (tmp_path / "barrido").iterdir():
+        p.unlink()
+    assert main(["barrido", "--prioridad", str(tmp_path / "prio.txt"), "--solo-logs", "--con-resto"]) == 1
     archivos = {p.name.split("_", 2)[-1] for p in (tmp_path / "barrido").iterdir()}
     assert archivos == {"8145.txt", "8144.txt", "8143.txt", "eventos.csv"}
     lista = next((tmp_path / "barrido").glob("*_8143.txt")).read_text(encoding="utf-8").split()
@@ -135,3 +141,57 @@ def test_solo_prioridad_limita_el_plan(tmp_path):
     solo = br.planificar(ev, ["2026-2"], solo_prioridad=True)
     assert "2026-1" in todo.listas[8145] and solo.listas[8145] == []
     assert solo.listas[8144] == ["2026-2"] and set(solo.orden_eventos) == set(todo.orden_eventos)
+
+
+# ------------------------------------------------------------------ barrido desde el data lake
+
+def test_barrido_bd(tmp_path):
+    import os
+    import psycopg
+    import pytest
+    from consumo import repositorio as repo
+    from consumo.config import RAIZ, cargar_paquetes
+    from consumo.modelo import ddl
+    admin = os.environ.get("TEST_ADMIN_DSN")
+    if not admin:
+        pytest.skip("TEST_ADMIN_DSN no definido")
+    paq = cargar_paquetes(RAIZ / "paquetes.toml")
+    with psycopg.connect(admin, autocommit=True) as a:
+        a.execute("DROP DATABASE IF EXISTS consumo_test_barrido WITH (FORCE)")
+        a.execute("CREATE DATABASE consumo_test_barrido")
+    dsn = admin.rsplit("/", 1)[0] + "/consumo_test_barrido"
+    meta = "now(), %s, 'h', '{}'"
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute(ddl(list(paq.values())))
+        # A: completo · B: sin cabecera (falla de la fuente en logs), núcleo 21 sin miembros (sin logs)
+        # C: nada en la BD (nunca consultado) · D: cabecera, sin núcleos y la fuente respondió sin filas
+        for cod in ("A", "D"):
+            c.execute(f"INSERT INTO sngr03_evento (codigo_evento, version, created_at, row_num, content_hash, raw_data) "
+                      f"VALUES (%s, 1, {meta})", (cod, 1))
+        for cod, ver, nucleo, fila in (("A", 1, 10, 1), ("B", 1, 99, 1), ("B", 2, 20, 1), ("B", 2, 21, 2)):
+            c.execute(f"INSERT INTO sngr01_nucleo_familiar (codigo_evento, nucleo_familiar_id, version, created_at, "
+                      f"row_num, content_hash, raw_data) VALUES (%s, %s, %s, {meta})", (cod, nucleo, ver, fila))
+        for nucleo in (10, 20):
+            c.execute(f"INSERT INTO sngr02_miembro_familiar (nucleo_familiar_id, version, created_at, row_num, "
+                      f"content_hash, raw_data) VALUES (%s, 1, {meta})", (nucleo, 1))
+    sngr = '14:ERROR INESPERADO[{"title":"An error occurred","status":500}]'
+    with open(tmp_path / "procesos_202612.jsonl", "w", encoding="utf-8") as f:
+        for dia in (0, 1):
+            f.write(json.dumps({"ts": (T0 + timedelta(days=dia)).isoformat(), "clave": "8145|codigoEvento=B",
+                                "resultado": "ERROR", "error_tipo": "FAULT", "fault_code": "14", "error": sngr}) + "\n")
+        f.write(json.dumps({"ts": T0.isoformat(), "clave": "8144|codigoEvento=D", "resultado": "SIN_FILAS"}) + "\n")
+    conn = repo.conectar(dsn, "prueba")
+    tablas = {p: paq[p].tabla for p in br.PAQUETES}
+    lista = ["A", "B", "C", "D"]
+    estado = br.leer_bd(conn, tablas, lista)
+    conn.close()
+    assert (estado["B"].nucleos, estado["B"].sin_miembros) == (2, ["21"])   # solo la versión vigente (no el 99)
+    plan = br.planificar_bd(estado, lista, br.leer_consultas(tmp_path))
+    assert plan.listas == {8145: ["C"], 8144: ["C"], 8143: ["21"]}
+    assert {e.codigo: e.situacion for e in plan.eventos} == {
+        "A": "COMPLETO", "B": "POR_BARRER", "C": "SIN_DATOS", "D": "COMPLETO"}
+    sin_logs = br.planificar_bd(br.leer_bd(repo.conectar(dsn, "p"), tablas, lista), lista, {})
+    assert sin_logs.listas == {8145: ["B", "C"], 8144: ["C", "D"], 8143: ["21"]}   # sin logs: se consulta todo
+    plan_fuente = br.planificar_bd(br.leer_bd(repo.conectar(dsn, "p"), tablas, lista), lista,
+                                   br.leer_consultas(tmp_path), incluir_fuente=True)
+    assert plan_fuente.listas[8145] == ["B", "C"]

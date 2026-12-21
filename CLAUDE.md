@@ -51,7 +51,7 @@ Cambiar el modelo = editar `paquetes.toml` → regenerar → el usuario aplica e
 | `diccionario.py` | Diccionario Markdown/HTML con diagrama |
 | `lote.py` | Sin BD: lectura del archivo de valores, avance en `logs/lote_<archivo>.jsonl` (retomar), novedades CSV, frenos del lote (fallidos seguidos, tasa de fallas, BD), barra de avance. `cli.cmd_lote` reutiliza la misma ejecución que `consultar` (`_correr`/`_resumir`) con un solo transporte y un solo candado |
 | `coherencia.py` | Solo lectura: columnas tipadas vs mapeo actual aplicado a `raw_data`; escribe el SQL de corrección (tabla temporal + UPDATE por columna, solo donde sigue el valor anterior) |
-| `barrido.py` | Sin BD ni DINARDAP: última respuesta de cada consulta en `logs/procesos_*.jsonl`, agrupada por evento (origen de la cascada); clasifica BD/servicio/momentáneo/fuente y escribe en `logs/barrido/` listas mínimas por paquete para `lote` + `eventos.csv` |
+| `barrido.py` | Con `--prioridad`: lee el **data lake** (solo lectura; fuente de verdad) y por evento ve cabecera 8145, núcleos de la versión vigente 8144 y núcleos sin miembros 8143; los logs, si hay, solo clasifican lo que falta (no existe / sin datos / falla de la fuente) y sin logs se consulta todo. Sin `--prioridad` o con `--solo-logs`: sin BD ni DINARDAP, última respuesta de cada consulta en `logs/procesos_*.jsonl`, agrupada por evento (origen de la cascada); clasifica BD/servicio/momentáneo/fuente y escribe en `logs/barrido/` listas mínimas por paquete para `lote` + `eventos.csv` |
 | `cli.py` | Comandos: `conexiones paquetes ddl diccionario probar explorar consultar lote barrido coherencia replicar verificar estado` |
 
 ## Comandos
@@ -61,7 +61,7 @@ Cambiar el modelo = editar `paquetes.toml` → regenerar → el usuario aplica e
 .venv\Scripts\consumo probar 8143 4925            # sin BD: estructura y perfil, guarda XML en muestras/
 .venv\Scripts\consumo consultar 8145 2023-1803    # flujo completo: evento → núcleos → miembros
 .venv\Scripts\consumo lote codigos.txt            # muchos eventos; avance en logs/lote_*.jsonl, relanzar retoma
-.venv\Scripts\consumo barrido [--prioridad f.txt] # solo logs: qué falta por evento y listas mínimas para lote
+.venv\Scripts\consumo barrido --prioridad f.txt   # data lake (solo lectura): qué falta por evento y listas para lote
 $env:SIMULADO_DIR="tests/fixtures"                # modo sin DINARDAP
 ```
 

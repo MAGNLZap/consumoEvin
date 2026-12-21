@@ -845,7 +845,8 @@ def cmd_coherencia(cfg: Config, c: Consola, a) -> int:
         ruta.parent.mkdir(parents=True, exist_ok=True)
         ruta.write_text(coh.sql_correccion(paquetes, revisiones, f"{datetime.now():%Y-%m-%d %H:%M}"),
                         encoding="utf-8")
-        c.info(f"SQL de corrección: {ruta} (revisarlo y ejecutarlo con psql en el data lake y en cada réplica)", 1)
+        c.info(f"SQL de corrección: {ruta} (revisarlo y ejecutarlo con psql SOLO en el data lake; "
+               "luego `consumo replicar --reparar` y `consumo verificar --completo`)", 1)
     elif total:
         c.info("Para generar la corrección: consumo coherencia --sql logs/coherencia.sql", 1)
     c.tenue("Solo lectura: no se modificó nada.", 1)

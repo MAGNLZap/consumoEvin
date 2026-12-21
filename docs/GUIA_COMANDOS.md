@@ -198,6 +198,7 @@ Errores habituales de DINARDAP:
 | Fault **14** con «No existe evento» / «no devolvió datos» | El código no existe en la fuente | **No es error**: queda como `NO_EXISTE` en logs y en el lote, y **no se reintenta** |
 | Fault **14** con `"title":"An error occurred"` o 404 | Error interno intermitente de la SNGR (de 08 a 14 h falla mucho más) | **Se reintenta** al final de la ejecución, hasta 3 rondas cortas; si sigue, entra en `consumo barrido` |
 | Fault **05**, error de Java sin código, **filas vacías** | Fallo momentáneo de la fuente | Igual: hasta 3 rondas al final (`RITMO_RONDAS_REINTENTO`), esperando solo lo que falte para 20 s desde el fallo |
+| Lo anterior, pero la consulta **nunca respondió bien y falla en 2 o más días** | Falla persistente de la fuente (p. ej. cabeceras 8145 con HTTP 500) | Se intenta **una vez por corrida, sin rondas**; el barrido la marca `SIN_RESPUESTA` y no la lista (salvo `--incluir-fuente`) |
 | Fault **13** «fuente inactiva» / otros fault **14** | Problema del registro en la fuente; suele repetirse | Lo informa y sigue |
 | Fault **13/14** en **2 ejecuciones seguidas** | El registro está roto en la fuente | En las cascadas **lo omite 7 días** (lo avisa en pantalla y en el resumen como «omitidas por fallo persistente»); después lo vuelve a consultar solo. Sus datos guardados, si los hay, siguen vigentes |
 | Credenciales rechazadas | Usuario o clave mal | **Se detiene de inmediato** (para no bloquear la cuenta) |

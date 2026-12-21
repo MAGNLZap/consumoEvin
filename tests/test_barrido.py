@@ -103,3 +103,26 @@ def test_comando_solo_lee_logs_y_escribe_listas(tmp_path, monkeypatch, capsys):
     assert lista == ["4", "2"]
     salida = capsys.readouterr().out
     assert "--paquete 8144 --saltar-horas 720" in salida and "--sin-cascada" in salida
+
+
+def test_nunca_respondio_en_2_dias_es_falla_de_la_fuente(tmp_path):
+    # 21-12-2026: 134 cabeceras 8145 con HTTP 500 de la SNGR, 0 recuperadas en 274 intentos y varios días
+    from consumo.fallidos import sin_respuesta
+    sngr = '14:ERROR INESPERADO[{"title":"An error occurred","status":500}]'
+    with open(tmp_path / "procesos_202612.jsonl", "a", encoding="utf-8") as f:
+        for dia, clave, res in ((0, E1, "ERROR"), (1, E1, "ERROR"),            # 2 días sin respuesta
+                                (0, E2, "ERROR"), (0, E2, "ERROR"),            # un solo día: sigue momentáneo
+                                (0, E3, "SIN_CAMBIOS"), (1, E3, "ERROR")):     # alguna vez OK: intermitente
+            ev = {"ts": (T0 + timedelta(days=dia)).isoformat(), "ejecucion": f"e{dia}", "clave": clave,
+                  "resultado": res}
+            if res == "ERROR":
+                ev.update(error_tipo="FAULT", fault_code="14", error=sngr)
+            f.write(json.dumps(ev) + "\n")
+    cons = br.leer_consultas(tmp_path)
+    assert {k: cons[k].categoria for k in (E1, E2, E3)} == {E1: "SIN_RESPUESTA", E2: "MOMENTANEO", E3: "MOMENTANEO"}
+    assert sin_respuesta(tmp_path) == {E1}
+    ev = br.agrupar(cons)
+    plan = br.planificar(ev)
+    assert plan.listas[8145] == ["2026-2", "2026-3"] or sorted(plan.listas[8145]) == ["2026-2", "2026-3"]
+    assert ev["2026-1"].situacion() == "SOLO_FALLA_DE_FUENTE"
+    assert "2026-1" in br.planificar(ev, incluir_fuente=True).listas[8145]

@@ -325,3 +325,12 @@ def test_consulta_directa_no_se_omite(tmp_path):
     p.omitir = {"8143|nucleoFamiliarId=4925": datetime(2099, 1, 1)}
     p.ejecutar(PAQ[8143], {"nucleoFamiliarId": "4925"})   # pedida a mano: se consulta igual
     assert t.llamadas == [(8143, "4925")] and p.omitidas == []
+
+
+def test_sin_respuesta_se_intenta_una_vez_sin_rondas(tmp_path):
+    t = Secuencia(F14_SNGR)
+    p = proceso(tmp_path, t)
+    p.sin_respuesta = {"8145|codigoEvento=X-1"}
+    p.ejecutar(SIN_TABLA, {"codigoEvento": "X-1"})
+    p.reintentar_pendientes(20, dormir=lambda s: 1 / 0, rondas=3)   # no debe esperar
+    assert t.n == 1 and p.cont.errores == 1 and p.pendientes == []

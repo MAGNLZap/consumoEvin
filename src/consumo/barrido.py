@@ -10,6 +10,8 @@ Clasifica la última respuesta de cada consulta:
   SERVICIO    red, HTTP, respuesta vacía o ilegible (DINARDAP)     → barrer
   MOMENTANEO  fault 05 / sin código, fault 14 '404 Not Found' o con JSON
               de error de la SNGR, filas vacías (INCOMPLETA)       → barrer
+  SIN_RESPUESTA momentáneo que NUNCA respondió bien y falla en 2+ días: falla persistente
+              de la fuente (p. ej. cabeceras 8145 con HTTP 500)   → solo con --incluir-fuente
   FUENTE      fault 13/14: falla de la institución, suele repetirse → solo con --incluir-fuente
   OTRO        otros faults / credenciales                          → solo con --incluir-fuente
   NO_EXISTE   fault 14 '01: no devolvió datos / no existe'         → respuesta definitiva: nunca se repite
@@ -33,10 +35,11 @@ from datetime import datetime
 from pathlib import Path
 
 from consumo import lote as lt
+from consumo.fallidos import es_sin_respuesta
 
 EXITOSAS = {"NUEVA_VERSION", "SIN_CAMBIOS", "SIN_FILAS", "SIN_TABLA"}
 SERVICIO = {"RED", "HTTP", "RESPUESTA_VACIA", "PARSEO"}
-CATEGORIAS = ("OK", "BD", "SERVICIO", "MOMENTANEO", "FUENTE", "OTRO", "NO_EXISTE")
+CATEGORIAS = ("OK", "BD", "SERVICIO", "MOMENTANEO", "SIN_RESPUESTA", "FUENTE", "OTRO", "NO_EXISTE")
 RECUPERABLES = ("BD", "SERVICIO", "MOMENTANEO")
 PAQUETES = (8145, 8144, 8143)
 EVENTO_DESCONOCIDO = "?"
@@ -89,10 +92,15 @@ class Consulta:
     origen: str | None = None    # primer origen conocido (los barridos directos no traen origen)
     intentos: int = 0
     errores: int = 0             # intentos con error (aunque luego se haya recuperado)
+    ok_alguna_vez: bool = False
+    dias_momentaneo: set = field(default_factory=set)   # días con fallo momentáneo
 
     @property
     def categoria(self) -> str:
-        return categoria(self.ultima)
+        cat = categoria(self.ultima)
+        if cat == "MOMENTANEO" and es_sin_respuesta(self.ok_alguna_vez, self.dias_momentaneo):
+            return "SIN_RESPUESTA"
+        return cat
 
 
 @dataclass
@@ -110,7 +118,7 @@ class Evento:
         n = self.conteo()
         if any(n[k] for k in RECUPERABLES):
             return "POR_BARRER"
-        if n["FUENTE"] or n["OTRO"]:
+        if n["FUENTE"] or n["OTRO"] or n["SIN_RESPUESTA"]:
             return "SOLO_FALLA_DE_FUENTE"
         if n["NO_EXISTE"] and not n["OK"]:
             return "NO_EXISTE"
@@ -138,6 +146,11 @@ def leer_consultas(dir_logs: Path, desde: datetime | None = None) -> dict[str, C
             c.ultima = ev
             c.intentos += 1
             c.errores += ev["resultado"] == "ERROR"
+            cat = categoria(ev)
+            if cat in ("OK", "NO_EXISTE"):
+                c.ok_alguna_vez = True
+            elif cat == "MOMENTANEO":
+                c.dias_momentaneo.add(str(ev.get("ts", ""))[:10])
             if c.origen is None and ev.get("origen"):
                 c.origen = ev["origen"]
     return out
@@ -186,7 +199,7 @@ class Plan:
 
 def planificar(eventos: dict[str, Evento], prioridad: list[str] | None = None,
                incluir_fuente: bool = False) -> Plan:
-    cats = set(RECUPERABLES) | ({"FUENTE", "OTRO"} if incluir_fuente else set())
+    cats = set(RECUPERABLES) | ({"SIN_RESPUESTA", "FUENTE", "OTRO"} if incluir_fuente else set())
     prioridad = prioridad or []
     pos = {v: i for i, v in enumerate(prioridad)}
     # 1º la lista de prioridad (en su orden); 2º eventos con errores de BD; 3º más pendientes; 4º código

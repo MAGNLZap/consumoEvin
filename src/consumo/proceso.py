@@ -92,8 +92,10 @@ def valores_cascada(c, parametros: dict[str, str], resp: Respuesta) -> tuple[lis
 class Proceso:
     def __init__(self, cfg: Config, consola: Consola, transporte, canon, id_ejecucion: str,
                  cascada: bool, limite_cascada: int | None, freno_errores: int = 5,
-                 omitir: dict | None = None, saltar: dict | None = None, reloj=time.monotonic):
+                 omitir: dict | None = None, saltar: dict | None = None, reloj=time.monotonic,
+                 sin_respuesta: set | None = None):
         self.freno_errores = freno_errores
+        self.sin_respuesta = sin_respuesta or set()   # nunca respondieron y fallan 2+ días: sin rondas
         self.omitir = omitir or {}          # clave -> desde cuándo se vuelve a consultar (fallo persistente)
         self.omitidas: list[str] = []
         self.saltar = saltar or {}          # lote: clave -> None (respondió bien hace poco) | fault 13/14 reciente
@@ -159,7 +161,10 @@ class Proceso:
                     self._cascada(paquete, parametros, None, clave, nivel)
                 return
             self._informar_error(e, paquete, clave, origen, nivel)
-            if es_momentaneo(e):
+            if es_momentaneo(e) and clave in self.sin_respuesta:
+                self.c.tenue("Nunca respondió y falla desde hace 2 o más días: falla persistente de la fuente. "
+                             "No se reintenta en esta ejecución; se vuelve a intentar en la próxima corrida.", nivel + 2)
+            elif es_momentaneo(e):
                 self.pendientes.append((paquete, parametros, origen, self.reloj()))
                 self.c.tenue("Fallo momentáneo: se vuelve a consultar al final de la ejecución.", nivel + 2)
             self._evaluar_freno(e, nivel)

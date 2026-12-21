@@ -55,6 +55,36 @@ def persistentes(dir_logs: Path, ejecuciones: int = 2, dias: float = 7,
 
 
 EXITOSAS = {"NUEVA_VERSION", "SIN_CAMBIOS", "SIN_FILAS", "NO_EXISTE"}   # NO_EXISTE: respuesta definitiva
+DIAS_SIN_RESPUESTA = 2   # días distintos fallando, sin ninguna respuesta buena, para dejar de usar rondas
+
+
+def es_sin_respuesta(ok_alguna_vez: bool, dias_con_error: set) -> bool:
+    """Regla única (barrido y proceso): un fallo «momentáneo» que NUNCA respondió bien y falló en 2+ días
+    distintos no es intermitencia sino falla persistente de la fuente (21-12-2026: 134 cabeceras 8145 con
+    HTTP 500 de la SNGR, 0 recuperadas en 274 intentos)."""
+    return not ok_alguna_vez and len(dias_con_error) >= DIAS_SIN_RESPUESTA
+
+
+def sin_respuesta(dir_logs: Path) -> set[str]:
+    """Claves de consultas que nunca respondieron bien y fallaron en 2+ días: el proceso las consulta una vez
+    por corrida (si la fuente se arregla, se toman) pero sin rondas de reintento, que no las recuperan."""
+    from consumo.barrido import categoria
+    ok: set[str] = set()
+    dias: dict[str, set] = {}
+    for archivo in sorted(Path(dir_logs).glob("procesos_*.jsonl"))[-MESES_A_LEER:]:
+        for linea in archivo.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                ev = json.loads(linea)
+                if ev.get("evento") or not ev.get("clave") or not ev.get("resultado"):
+                    continue
+            except (ValueError, TypeError, AttributeError):
+                continue
+            cat = categoria(ev)
+            if cat in ("OK", "NO_EXISTE"):
+                ok.add(ev["clave"])
+            elif cat == "MOMENTANEO":
+                dias.setdefault(ev["clave"], set()).add(str(ev.get("ts", ""))[:10])
+    return {k for k, d in dias.items() if es_sin_respuesta(k in ok, d)}
 
 
 def respondidas_recientes(dir_logs: Path, horas: float, incluir_faults: bool = True,

@@ -346,7 +346,8 @@ def _aviso_omitir(cfg: Config, c: Consola, omitir: dict) -> None:
 
 def _correr(cfg: Config, c: Consola, t, canon, paq: Paquete, params: dict[str, str], *, sin_cascada: bool,
             limite_cascada: int | None, omitir: dict | None, mostrar_omitir: bool = True,
-            errores_seguidos: int = 0, extra: dict | None = None, saltar: dict | None = None) -> dict:
+            errores_seguidos: int = 0, extra: dict | None = None, saltar: dict | None = None,
+            sin_respuesta: set | None = None) -> dict:
     """Una ejecución de `consultar` (sin réplicas ni cierre): consulta + cascada + reintento diferido.
 
     Devuelve lo necesario para el resumen. La usan `consultar` (una vez) y `lote` (una vez por valor)."""
@@ -360,7 +361,8 @@ def _correr(cfg: Config, c: Consola, t, canon, paq: Paquete, params: dict[str, s
     if mostrar_omitir:
         _aviso_omitir(cfg, c, omitir)
     p = Proceso(cfg, c, t, canon, id_ejec, cascada=not sin_cascada, limite_cascada=limite_cascada,
-                freno_errores=cfg.ritmo.freno_errores, omitir=omitir, saltar=saltar)
+                freno_errores=cfg.ritmo.freno_errores, omitir=omitir, saltar=saltar,
+                sin_respuesta=fallidos.sin_respuesta(cfg.dir_logs) if sin_respuesta is None else sin_respuesta)
     p.errores_seguidos = errores_seguidos   # en un lote, los errores de servicio seguidos cruzan de un valor al otro
     frenado = freno_tipo = None
     try:
@@ -509,6 +511,10 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
     if saltar:
         c.info(f"{len(saltar)} consulta(s) de cascada respondidas en las últimas {a.saltar_horas:g} h no se repiten "
                f"(--saltar-horas 0 para repetirlas).", 1)
+    sin_resp = fallidos.sin_respuesta(cfg.dir_logs)   # una vez por lote: leer logs por valor sería lento
+    if sin_resp:
+        c.info(f"{len(sin_resp)} consulta(s) nunca respondieron y fallan desde hace 2+ días: si vuelven a fallar, "
+               "no se reintentan en rondas (se intentan una vez por corrida).", 1)
     c.evento({"ejecucion": id_lote, "evento": "LOTE_INICIO", "paquete": paq.codigo, "archivo": str(archivo),
               "valores": len(valores), "por_hacer": len(por_hacer), "max_codigos": a.max_codigos,
               "hasta": hasta.isoformat() if hasta else None, "reintentar_errores": a.reintentar_errores,
@@ -534,7 +540,8 @@ def cmd_lote(cfg: Config, c: Consola, a) -> int:
             reconectar()
         r = _correr(cfg, c, t, estado_lote["canon"], paq, {parametro: valor}, sin_cascada=a.sin_cascada,
                     limite_cascada=a.limite_cascada, omitir=omitir, mostrar_omitir=False,
-                    errores_seguidos=estado_lote["errores_seguidos"], extra={"lote": id_lote}, saltar=saltar)
+                    errores_seguidos=estado_lote["errores_seguidos"], extra={"lote": id_lote}, saltar=saltar,
+                    sin_respuesta=sin_resp)
         fin = _resumir(c, t, r, espejos_ok=None)
         estado = r["estado"]
         # tras un freno, el lote desfoga y rehace el valor: el conteo de errores seguidos empieza de cero
@@ -780,7 +787,7 @@ def cmd_barrido(cfg: Config, c: Consola, a) -> int:
     rutas = br.escribir(plan, eventos, lotes, Path(cfg.dir_logs) / "barrido", marca, prioridad)
     total = sum(len(v) for v in plan.listas.values())
     c.titulo(f"Plan de barrido: {total} consulta(s) a repetir"
-             + (" (incluye fault 13/14)" if a.incluir_fuente else " (sin fault 13/14; --incluir-fuente las suma)"))
+             + (" (incluye fallas de la fuente)" if a.incluir_fuente else " (sin fallas de la fuente: fault 13/14 y sin respuesta 2+ días; --incluir-fuente las suma)"))
     if not total:
         c.ok("Nada que barrer: todo lo consultado está capturado o falla por la fuente.", 1)
     pasos = {8145: "--paquete 8145 --sin-cascada",
@@ -952,7 +959,8 @@ def construir_parser() -> argparse.ArgumentParser:
                                        "consultas fallidas para repetir con `lote` (no consulta ni toca la BD)")
     s.add_argument("--prioridad", metavar="ARCHIVO", help="códigos de evento (uno por línea) que van primero")
     s.add_argument("--incluir-fuente", action="store_true",
-                   help="sumar también las consultas con fault 13/14 u otros faults (suelen repetirse)")
+                   help="sumar también las fallas de la fuente: fault 13/14, otros faults y lo que nunca "
+                        "respondió en 2+ días (suelen repetirse)")
     s.add_argument("--desde", metavar="AAAA-MM-DD", help="solo considerar respuestas desde esta fecha")
     s.add_argument("--saltar-horas", type=float, default=720,
                    help="plazo sugerido para no repetir miembros ya respondidos al barrer el 8144 (def. 720 = 30 días)")

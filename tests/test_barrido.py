@@ -57,6 +57,13 @@ def test_categorias():
     assert br.categoria(no_existe) == "NO_EXISTE"
     caida = {"resultado": "ERROR", "error_tipo": "FAULT", "fault_code": "14", "error": '{"status":"404 Not Found"}'}
     assert br.categoria(caida) == "MOMENTANEO"
+    sngr = {"resultado": "ERROR", "error_tipo": "FAULT", "fault_code": "14",
+            "error": '14:ERROR INESPERADO[{"type":"https:\\/\\/tools.ietf.org\\/html\\/rfc7231#section-6.6.1",'
+                     '"title":"An error occurred","status":500}]'}
+    assert br.categoria(sngr) == "MOMENTANEO"
+    cxf = {"resultado": "ERROR", "error_tipo": "FAULT", "fault_code": "14",
+           "error": "14:ERROR INESPERADO[org.apache.cxf.jaxrs.client.ClientWebApplicationException]"}
+    assert br.categoria(cxf) == "FUENTE"
     assert br.planificar({"x": br.Evento("x", [br.Consulta("8145|codigoEvento=x", 8145, "x", no_existe)])},
                          incluir_fuente=True).listas[8145] == []
 

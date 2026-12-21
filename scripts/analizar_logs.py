@@ -157,7 +157,8 @@ def main(dir_logs: Path) -> str:
           f"{cuantil(vel, .1):.1f} · p90 {cuantil(vel, .9):.1f}" if vel else "- Ritmo: sin datos",
           f"- Latencia media de DINARDAP: mediana {statistics.median(lat):.0f} ms · p95 típico "
           f"{statistics.median(p95):.0f} ms" if lat else "- Latencia: sin datos",
-          f"- Esperas por reintentos de red/saturación: {hm(esp)} ({pct(esp, dur)})",
+          f"- Esperas del ritmo (pausa entre consultas + tope por minuto + reintentos de red): {hm(esp)} "
+          f"({pct(esp, dur)})",
           f"- Esperas del reintento diferido (60 s): {hm(dif)} ({pct(dif, dur)}) en "
           f"{sum(1 for f in fines if f.get('espera_diferida_s'))} ejecuciones",
           f"- Pausas de desfogue del lote: {len(pausas)} · {hm(pau)}",
@@ -165,9 +166,11 @@ def main(dir_logs: Path) -> str:
                                                       Counter(f.get("estado") for f in fines).most_common())]
     por_hora = Counter(c["_ts"].strftime("%H") for c in consultas)
     err_hora = Counter(c["_ts"].strftime("%H") for c in consultas if c["_cat"] in ("SERVICIO", "MOMENTANEO"))
-    L += ["", "Errores momentáneos/servicio por hora del día (para elegir horario):", ""]
-    L += tabla(["hora", "consultas", "momentáneo+servicio", "%"],
-               [[h, por_hora[h], err_hora[h], pct(err_hora[h], por_hora[h])] for h in sorted(por_hora)])
+    f14_hora = Counter(c["_ts"].strftime("%H") for c in consultas if c["_cat"] == "FUENTE")
+    L += ["", "Errores por hora del día (para elegir horario):", ""]
+    L += tabla(["hora", "consultas", "momentáneo+servicio", "%", "fault 13/14", "%"],
+               [[h, por_hora[h], err_hora[h], pct(err_hora[h], por_hora[h]), f14_hora[h],
+                 pct(f14_hora[h], por_hora[h])] for h in sorted(por_hora)])
     tam = defaultdict(list)
     for c in consultas:
         if c.get("paquete") == 8143 and c.get("origen") and c["_cat"] == "OK":
@@ -179,6 +182,65 @@ def main(dir_logs: Path) -> str:
     if lotes_fin:
         L += ["", "Lotes terminados: " + " · ".join(f"{l.get('motivo')} ({l.get('procesados')} valores, "
                                                    f"{hm(l.get('duracion_s') or 0)})" for l in lotes_fin[-10:])]
+
+    # 6. pistas para el rediseño
+    L += ["", "## 6. Pistas para el rediseño", ""]
+    ritmos = Counter()
+    for log in sorted(dir_logs.glob("consumo_*.log")):
+        for linea in log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "Ritmo seguro:" in linea:
+                ritmos[linea.split("Ritmo seguro:", 1)[1].strip()[:200]] += 1
+    L += ["Configuración de ritmo usada (consumo_*.log):"] + \
+         [f"- {n}× {r}" for r, n in ritmos.most_common(5)] + ([""] if ritmos else ["- sin líneas", ""])
+
+    rfc = Counter()
+    for c in consultas:
+        m = str(c.get("error") or "")
+        if c["_cat"] == "FUENTE" and "title" in m:
+            st = re.search(r'"status"\s*:\s*(\d+)', m)
+            ti = re.search(r'"title"\s*:\s*"([^"]{0,60})', m)
+            sec = re.search(r"rfc\d+#section-([\d.]+)", m.replace("\\/", "/"))
+            rfc[(c.get("paquete"), st[1] if st else "?", ti[1] if ti else "?", sec[1] if sec else "?")] += 1
+    if rfc:
+        L += ["Fault 14 con error JSON de la fuente (status HTTP interno de la SNGR):", ""]
+        L += tabla(["paquete", "status", "title", "sección RFC", "veces"], [[*k, n] for k, n in rfc.most_common(10)])
+        L.append("")
+
+    # ¿la tasa de fault 13/14 sube con la velocidad? (por ejecución, según su ritmo)
+    tramos = [(0, 100), (100, 150), (150, 200), (200, 300), (300, 10 ** 6)]
+    agg = {t: [0, 0, 0] for t in tramos}   # ejecuciones, consultas, fault 13/14
+    for f in fines:
+        v, n = f.get("consultas_min"), f.get("consultas") or 0
+        if not v or n < 20:
+            continue
+        t = next(t for t in tramos if t[0] <= v < t[1])
+        f14 = sum(1 for d in f.get("errores_detalle") or [] if re.search(r": FAULT 1[34]\b", d))
+        agg[t][0] += 1
+        agg[t][1] += n
+        agg[t][2] += f14
+    L += ["Fault 13/14 según la velocidad de la ejecución (¿la fuente falla más cuando vamos más rápido?):", ""]
+    L += tabla(["consultas/min", "ejecuciones", "consultas", "fault 13/14 al cierre", "%"],
+               [[f"{a}–{b if b < 10 ** 6 else '∞'}", *agg[(a, b)], pct(agg[(a, b)][2], agg[(a, b)][1])]
+                for a, b in tramos if agg[(a, b)][0]])
+    lat_f = [c["duracion_ms"] for c in consultas if c["_cat"] == "FUENTE" and c.get("duracion_ms")]
+    lat_o = [c["duracion_ms"] for c in consultas if c["_cat"] == "OK" and c.get("duracion_ms")]
+    if lat_f and lat_o:
+        L += ["", f"Duración de la respuesta: OK p50 {cuantil(lat_o, .5)} ms / p90 {cuantil(lat_o, .9)} ms · "
+                  f"fault 13/14 p50 {cuantil(lat_f, .5)} ms / p90 {cuantil(lat_f, .9)} ms"]
+
+    # cambios reales al repetir: ¿cambian filas enteras o la fuente devuelve algo distinto cada vez?
+    camb = Counter()
+    for hs in historia.values():
+        for prev, h in zip(hs, hs[1:]):
+            if prev["_cat"] == "OK" and h["resultado"] == "NUEVA_VERSION" and isinstance(h.get("cambios"), dict):
+                d = h["cambios"]
+                tipo = ("todas las filas distintas" if not d.get("iguales") else
+                        "solo agregó filas" if not d.get("eliminadas") else
+                        "solo quitó filas" if not d.get("agregadas") else "cambió parte de las filas")
+                camb[(h.get("paquete"), tipo)] += 1
+    if camb:
+        L += ["", "Nuevas versiones al repetir una consulta ya respondida:", ""]
+        L += tabla(["paquete", "tipo de cambio", "veces"], [[*k, n] for k, n in camb.most_common()])
     return "\n".join(L) + "\n"
 
 

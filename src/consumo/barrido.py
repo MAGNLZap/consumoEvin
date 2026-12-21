@@ -8,8 +8,8 @@ Clasifica la última respuesta de cada consulta:
   OK          guardada, sin cambios o sin filas: ya está en el data lake (no se repite)
   BD          la fuente respondió pero no se pudo guardar          → barrer primero
   SERVICIO    red, HTTP, respuesta vacía o ilegible (DINARDAP)     → barrer
-  MOMENTANEO  fault 05 / sin código, fault 14 '404 Not Found',
-              filas vacías (INCOMPLETA)                            → barrer
+  MOMENTANEO  fault 05 / sin código, fault 14 '404 Not Found' o con JSON
+              de error de la SNGR, filas vacías (INCOMPLETA)       → barrer
   FUENTE      fault 13/14: falla de la institución, suele repetirse → solo con --incluir-fuente
   OTRO        otros faults / credenciales                          → solo con --incluir-fuente
   NO_EXISTE   fault 14 '01: no devolvió datos / no existe'         → respuesta definitiva: nunca se repite
@@ -57,8 +57,10 @@ def categoria(ev: dict) -> str:
         return "BD"
     if tipo in SERVICIO:
         return "SERVICIO"
-    if tipo == "INCOMPLETA" or (tipo == "FAULT" and (fault in ("", "05") or "404" in msg)):
-        return "MOMENTANEO"   # fault 14 con '404 Not Found': caída de la fuente, se recupera
+    if tipo == "INCOMPLETA" or (tipo == "FAULT" and (fault in ("", "05") or "404" in msg or '"TITLE"' in msg)):
+        # fault 14 con '404 Not Found' o con el JSON de error de la SNGR ("title":"An error occurred"): en producción
+        # (19–21/12/2026) el 98 % respondió bien al primer reintento; no es una falla persistente del dato
+        return "MOMENTANEO"
     if tipo == "FAULT" and fault in ("13", "14"):
         return "FUENTE"
     return "OTRO"

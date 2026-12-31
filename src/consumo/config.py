@@ -16,6 +16,10 @@ TIPOS = {"text", "integer", "bigint", "numeric", "boolean", "date", "timestamp",
 IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
+# qué recibe cada réplica (REPLICA_<NOMBRE>_TIPO): todo el histórico o solo una fila vigente por registro
+COMPLETA, VIGENTE = "completa", "vigente"
+
+
 class ErrorConfig(Exception):
     pass
 
@@ -66,6 +70,22 @@ class Paquete:
     # pares de campos que la fuente puede enviar con los nombres cruzados: en cada fila se asignan según la
     # forma del valor (el que convierte al tipo de la columna), no según el nombre
     intercambiables: tuple[tuple[str, str], ...] = ()
+    # columna con el id del registro en la fuente; None = una consulta devuelve un solo registro (la clave)
+    registro: str | None = None
+    # (tabla, columna) con el total de registros que la fuente declara para la misma clave: si llegan menos,
+    # la respuesta puede estar incompleta y no se da por terminado ningún registro
+    total_en: tuple[str, str] | None = None
+
+    @property
+    def llave(self) -> list[str]:
+        """Columnas que identifican un registro (la llave primaria es esto + version)."""
+        cols = [col for _, col in self.clave]
+        return cols + ([self.registro] if self.registro and self.registro not in cols else [])
+
+    @property
+    def id_natural(self) -> str:
+        """Columna que solo puede tener un registro vigente."""
+        return self.registro or self.clave[0][1]
 
     def columna_clave(self, parametro: str) -> str:
         return dict(self.clave)[parametro]
@@ -87,6 +107,10 @@ class Config:
     ritmo: Ritmo = field(default_factory=Ritmo)
     omitir_fallidos_ejecuciones: int = 2   # 0 = no omitir nunca
     omitir_fallidos_dias: float = 7
+    vigentes: frozenset[str] = frozenset()   # réplicas que solo reciben lo vigente; las demás son completas
+
+    def tipo_replica(self, nombre: str) -> str:
+        return VIGENTE if nombre in self.vigentes else COMPLETA
 
     def paquete(self, codigo: int) -> Paquete:
         if codigo not in self.paquetes:
@@ -142,9 +166,16 @@ def cargar_paquetes(ruta: Path) -> dict[int, Paquete]:
             for _, col in clave:
                 if col not in nombres:
                     raise ErrorConfig(f"{donde}: la columna clave '{col}' debe estar en 'columnas'.")
-            reservadas = {"version", "created_at", "row_num", "content_hash", "raw_data"}
+            reservadas = {"version", "created_at", "ended_at", "content_hash", "raw_data"}
             if reservadas & set(nombres):
                 raise ErrorConfig(f"{donde}: {sorted(reservadas & set(nombres))} están reservadas para la metadata del proceso.")
+            if p.get("registro") and p["registro"] not in nombres:
+                raise ErrorConfig(f"{donde}: 'registro' debe ser una columna de 'columnas': {p['registro']}")
+            if not p.get("registro") and len(clave) != 1:
+                raise ErrorConfig(f"{donde}: con varias columnas clave hay que definir 'registro'.")
+        total_en = p.get("total_en")
+        if total_en and (len(total_en) != 2 or not all(IDENT.match(x) for x in total_en)):
+            raise ErrorConfig(f"{donde}: 'total_en' es [tabla, columna]: {total_en}")
         intercambiables = []
         for par in p.get("intercambiables", []):
             campos = {c.campo for c in columnas}
@@ -162,6 +193,8 @@ def cargar_paquetes(ruta: Path) -> dict[int, Paquete]:
             clave=tuple(clave),
             columnas=tuple(columnas),
             intercambiables=tuple(intercambiables),
+            registro=p.get("registro"),
+            total_en=tuple(total_en) if total_en else None,
         )
     for p in paquetes.values():
         for c in p.cascada:
@@ -188,13 +221,19 @@ def cargar_config() -> Config:
     e = os.environ.get
 
     nombres_espejo = [n.strip() for n in (e("REPLICAS") or "").split(",") if n.strip()]
-    espejos = {}
+    espejos, vigentes = {}, set()
     for nombre in nombres_espejo:
         var = f"REPLICA_{nombre.upper()}"
         dsn = e(var)
         if not dsn:
             raise ErrorConfig(f"REPLICAS incluye '{nombre}' pero falta la variable {var}.")
         espejos[nombre] = dsn
+        tipo = (e(f"{var}_TIPO") or COMPLETA).strip().lower()
+        if tipo not in (COMPLETA, VIGENTE):
+            raise ErrorConfig(f"{var}_TIPO='{tipo}' no es válido: use '{COMPLETA}' (todo el histórico) o "
+                              f"'{VIGENTE}' (solo una fila vigente por registro).")
+        if tipo == VIGENTE:
+            vigentes.add(nombre)
 
     simulado = e("SIMULADO_DIR")
     ca = e("DINARDAP_CA_BUNDLE") or None
@@ -217,6 +256,7 @@ def cargar_config() -> Config:
         ritmo=_ritmo(e),
         omitir_fallidos_ejecuciones=_entero_no_negativo(e, "OMITIR_FALLIDOS_EJECUCIONES", "2"),
         omitir_fallidos_dias=_entero_no_negativo(e, "OMITIR_FALLIDOS_DIAS", "7"),
+        vigentes=frozenset(vigentes),
     )
 
 

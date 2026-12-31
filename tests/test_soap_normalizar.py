@@ -5,7 +5,8 @@ import pytest
 
 from consumo.config import RAIZ, cargar_paquetes
 from consumo.modelo import ErrorConversion, convertir, ddl, mapear
-from consumo.normalizar import hash_volcado
+from consumo.config import RAIZ, cargar_paquetes
+from consumo.modelo import huella_registro
 from consumo.soap import ErrorConsulta, Fila, construir_sobre, parsear
 
 FIX = Path(__file__).parent / "fixtures"
@@ -49,12 +50,13 @@ def test_html_de_error_no_es_parseo_ok():
     assert e.value.tipo == "HTTP"
 
 
-def test_hash_ignora_orden_pero_no_valores_ni_duplicados():
-    a = Fila("E", 1, {"x": "1"})
-    b = Fila("E", 2, {"x": "2"})
-    assert hash_volcado([a, b], ["E"]) == hash_volcado([b, a], ["E"])
-    assert hash_volcado([a, b], ["E"]) != hash_volcado([a, b, b], ["E"])
-    assert hash_volcado([a], ["E"]) != hash_volcado([Fila("E", 1, {"x": "1 "})], ["E"])
+def test_huella_por_registro():
+    p = cargar_paquetes(RAIZ / "paquetes.toml")[8143]
+    h = lambda **d: huella_registro(p, d)
+    assert h(nombres="Ana", edad="3") == h(edad="3", nombres="Ana")          # el orden de los campos no cuenta
+    assert h(nombres="Ana") != h(nombres="Ana ")                               # un espacio de la fuente sí
+    assert h(sexo="1", sexoId="Hombre") == h(sexo="Hombre", sexoId="1")        # nombres cruzados: mismo dato
+    assert h(sexo="1", sexoId="Hombre") != h(sexo="2", sexoId="Mujer")
 
 
 @pytest.mark.parametrize("valor,tipo,esperado", [

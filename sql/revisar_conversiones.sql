@@ -397,12 +397,11 @@ FROM sngr02_miembro_familiar
 GROUP BY 1, 2, 3
 ORDER BY 1, 4 DESC;
 
--- 3) Lo mismo pero solo en la versión VIGENTE de cada núcleo: cómo queda hoy la tabla para quien la consulta.
+-- 3) Lo mismo pero solo en los registros VIGENTES (ended_at IS NULL): cómo queda hoy la tabla para quien la consulta.
 SELECT regexp_replace(coalesce(t.raw_data->>'sexo', '∅'), '[0-9]', '#', 'g')   AS forma_campo_sexo,
        regexp_replace(coalesce(t.raw_data->>'sexoId', '∅'), '[0-9]', '#', 'g') AS forma_campo_sexoId,
        count(*) AS filas, count(*) FILTER (WHERE t.sexo_id IS NULL) AS sexo_id_null
 FROM sngr02_miembro_familiar t
-WHERE t.version = (SELECT max(x.version) FROM sngr02_miembro_familiar x
-                   WHERE x.nucleo_familiar_id = t.nucleo_familiar_id)
+WHERE t.ended_at IS NULL
 GROUP BY 1, 2
 ORDER BY 3 DESC;

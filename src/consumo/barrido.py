@@ -277,7 +277,8 @@ class EstadoEvento:
     codigo: str
     cabecera: bool = False
     nucleos: int = 0
-    sin_miembros: list[str] = field(default_factory=list)   # núcleos vigentes sin ninguna fila en miembros
+    total: int | None = None       # total_nucleos de la cabecera: si hay menos núcleos vigentes, faltan
+    sin_miembros: list[str] = field(default_factory=list)   # núcleos vigentes sin miembros vigentes
     motivo_cabecera: str = ""      # "" si está | FALTA | FUENTE | NO_EXISTE | SIN_FILAS
     motivo_nucleos: str = ""
     motivo_miembros: Counter = field(default_factory=Counter)
@@ -296,24 +297,21 @@ class EstadoEvento:
 
 
 def leer_bd(conn, tablas: dict[int, str], codigos: list[str]) -> dict[str, EstadoEvento]:
-    """Solo lectura. Por evento: ¿hay cabecera (8145)?, núcleos de la versión vigente del evento (8144, clave
-    codigo_evento) y cuáles no tienen ninguna fila en miembros (8143, clave nucleo_familiar_id)."""
+    """Solo lectura. Por evento: ¿hay cabecera (8145)? y su total de núcleos, núcleos vigentes (8144) y cuáles
+    no tienen miembros vigentes (8143)."""
     t45, t44, t43 = tablas[8145], tablas[8144], tablas[8143]
     out = {cod: EstadoEvento(cod) for cod in codigos}
     with conn.transaction():
         conn.execute("SET TRANSACTION READ ONLY")
-        for (cod,) in conn.execute(f"SELECT DISTINCT codigo_evento FROM {t45} WHERE codigo_evento = ANY(%s)",
-                                   (codigos,)):
-            out[cod].cabecera = True
+        for cod, total in conn.execute(f"SELECT codigo_evento, total_nucleos FROM {t45} "
+                                       "WHERE codigo_evento = ANY(%s) AND ended_at IS NULL", (codigos,)):
+            out[cod].cabecera, out[cod].total = True, total
         filas = conn.execute(
-            f"""WITH v AS (SELECT codigo_evento, max(version) AS version FROM {t44}
-                           WHERE codigo_evento = ANY(%s) GROUP BY codigo_evento),
-                     n AS (SELECT DISTINCT t.codigo_evento, t.nucleo_familiar_id FROM {t44} t
-                           JOIN v ON v.codigo_evento = t.codigo_evento AND v.version = t.version
-                           WHERE t.nucleo_familiar_id IS NOT NULL)
-                SELECT n.codigo_evento, n.nucleo_familiar_id::text,
-                       EXISTS (SELECT 1 FROM {t43} m WHERE m.nucleo_familiar_id = n.nucleo_familiar_id)
-                FROM n ORDER BY 1, 2""", (codigos,)).fetchall()
+            f"""SELECT n.codigo_evento, n.nucleo_familiar_id::text,
+                       EXISTS (SELECT 1 FROM {t43} m WHERE m.nucleo_familiar_id = n.nucleo_familiar_id
+                                                       AND m.ended_at IS NULL)
+                FROM {t44} n WHERE n.codigo_evento = ANY(%s) AND n.ended_at IS NULL ORDER BY 1, 2""",
+            (codigos,)).fetchall()
     for cod, nucleo, con_miembros in filas:
         e = out[cod]
         e.nucleos += 1
@@ -355,6 +353,8 @@ def planificar_bd(estado: dict[str, EstadoEvento], prioridad: list[str], consult
             e.motivo_cabecera = _motivo(consultas, f"8145|codigoEvento={cod}", incluir_fuente)
         if not e.nucleos:
             e.motivo_nucleos = _motivo(consultas, f"8144|codigoEvento={cod}", incluir_fuente)
+        elif e.total is not None and e.nucleos < e.total:
+            e.motivo_nucleos = "FALTA"    # el evento quedó a medias: se vuelve a pedir completo
         for n in e.sin_miembros:
             m = _motivo(consultas, f"8143|nucleoFamiliarId={n}", incluir_fuente)
             e.motivo_miembros[m] += 1

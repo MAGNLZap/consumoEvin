@@ -20,7 +20,7 @@ from consumo import explorar as expl
 from consumo import lote as lt
 from consumo import espejo as esp
 from consumo import repositorio as repo
-from consumo.config import RAIZ, Config, ErrorConfig, Paquete, cargar_config
+from consumo.config import COMPLETA, RAIZ, VIGENTE, Config, ErrorConfig, Paquete, cargar_config
 from consumo.consola import Consola
 from consumo.modelo import ddl
 from consumo.proceso import TIPOS_DE_SERVICIO, FrenoEmergencia, Proceso
@@ -85,15 +85,21 @@ def _sincronizar_espejos(cfg: Config, c: Consola, canon, destinos: list[str], id
     todo_ok = True
     for nombre in destinos:
         t0 = time.perf_counter()
-        r = esp.sincronizar(canon, nombre, cfg.espejos[nombre], paquetes, reparar=reparar)
-        c.evento({"ejecucion": id_ejec, "evento": "REPLICA", "destino": nombre, "ok": r.ok, "cargas": r.cargas,
-                  "filas": r.filas, "sobrantes": r.sobrantes, "reparadas": r.reparadas, "error": r.error})
+        r = esp.sincronizar(canon, nombre, cfg.espejos[nombre], paquetes, reparar=reparar,
+                            vigente=nombre in cfg.vigentes)
+        c.evento({"ejecucion": id_ejec, "evento": "REPLICA", "destino": nombre, "tipo": cfg.tipo_replica(nombre),
+                  "ok": r.ok, "cargas": r.cargas,
+                  "filas": r.filas, "sobrantes": r.sobrantes, "reparadas": r.reparadas,
+                  "retiradas": r.retiradas, "error": r.error})
         if r.ok:
             det = ", ".join(f"{t.split('.')[-1]} +{r.cargas[t]} cargas/{r.filas[t]} filas" for t in r.cargas)
-            c.ok(f"{nombre}: {det} en {time.perf_counter() - t0:.1f}s", 1)
+            c.ok(f"{nombre} ({cfg.tipo_replica(nombre)}): {det} en {time.perf_counter() - t0:.1f}s", 1)
             for t, n in r.reparadas.items():
                 if n:
                     c.info(f"{nombre}: {t} · {n} carga(s) distintas al data lake se volvieron a copiar", 2)
+            for t, n in r.retiradas.items():
+                if n:
+                    c.info(f"{nombre}: {t} · {n} carga(s) sin nada vigente se retiraron (su historia sigue en el data lake)", 2)
             for t, n in r.sobrantes.items():
                 if n:
                     c.aviso(f"{nombre}: {t} tiene {n} carga(s) que el data lake no tiene. Revisar manualmente.", 2)
@@ -390,7 +396,7 @@ def _resumir(c: Consola, t, r: dict, espejos_ok: bool | None) -> dict:
     total = p.n   # llamadas reales a DINARDAP, incluidos los reintentos diferidos
     rd = f" (incl. {p.reintentos_diferidos} reintento(s) diferido(s), {k.recuperadas} recuperada(s))" \
         if p.reintentos_diferidos else ""
-    c.info(f"consultas: {total}{rd} · nuevas versiones: {k.nuevas} · sin cambios: {k.sin_cambios} · "
+    c.info(f"consultas: {total}{rd} · con cambios: {k.nuevas} · sin cambios: {k.sin_cambios} · "
            f"sin filas: {k.sin_filas} · " + (f"no existe: {k.no_existe} · " if k.no_existe else "") +
            f"errores: {k.errores} · filas insertadas: {k.filas}", 1)
     if p.omitidas:
@@ -649,17 +655,23 @@ def cmd_espejo(cfg: Config, c: Consola, a) -> int:
 def cmd_verificar(cfg: Config, c: Consola, a) -> int:
     paquetes = list(cfg.paquetes.values())
     canon = _canon(cfg, c)
-    ref = esp.huella(canon, paquetes)
-    completo_ref = {p.tabla: esp.huella_cargas(canon, p) for p in paquetes if p.tabla} if a.completo else {}
+    # cada réplica se compara con lo que le toca del data lake: todo el histórico o solo lo vigente
+    tipos = sorted({cfg.tipo_replica(n) for n in cfg.espejos} or {COMPLETA})
+    refs = {t: esp.huella(canon, paquetes, t == VIGENTE) for t in tipos}
+    completo_refs = {t: {p.tabla: esp.huella_cargas(canon, p, t == VIGENTE) for p in paquetes if p.tabla}
+                     for t in tipos} if a.completo else {}
     c.titulo("Verificación de consistencia data lake ↔ réplicas")
-    for t, (filas, cargas, _) in ref.items():
-        c.info(f"data lake {t}: {filas} filas · {cargas} cargas", 1)
+    for tipo, ref in refs.items():
+        for t, (filas, cargas, _) in ref.items():
+            c.info(f"data lake {t}: {filas} filas{' vigentes' if tipo == VIGENTE else ''} · {cargas} cargas", 1)
     todo_ok = True
     for nombre, dsn in cfg.espejos.items():
+        tipo = cfg.tipo_replica(nombre)
+        ref, completo_ref = refs[tipo], completo_refs.get(tipo, {})
         try:
             conn = repo.conectar(dsn, nombre)
             esq = repo.verificar_tablas(conn, nombre, paquetes)
-            c.tenue(f"{nombre}: esquema {esq}", 1)
+            c.tenue(f"{nombre}: esquema {esq} · tipo {tipo}", 1)
             h = esp.huella(conn, paquetes)
             conn.close()
         except repo.ErrorBD as e:
@@ -674,7 +686,7 @@ def cmd_verificar(cfg: Config, c: Consola, a) -> int:
                 for p in paquetes:
                     if p.tabla:
                         hc, he = completo_ref[p.tabla], esp.huella_cargas(conn, p)
-                        n = sum(1 for k in hc if hc[k] != he.get(k))
+                        n = sum(1 for k in hc.keys() | he.keys() if hc.get(k) != he.get(k))
                         if n:
                             columnas_distintas[p.tabla] = n
                 conn.close()
@@ -683,7 +695,7 @@ def cmd_verificar(cfg: Config, c: Consola, a) -> int:
                 c.error(f"{nombre}: {e}", 1)
                 continue
         if not dif and not columnas_distintas:
-            c.ok(f"{nombre}: idéntica al data lake" + (" (todas las columnas)" if a.completo else ""), 1)
+            c.ok(f"{nombre}: idéntica " + ("a lo vigente del data lake" if tipo == VIGENTE else "al data lake") + (" (todas las columnas)" if a.completo else ""), 1)
         elif not dif:
             todo_ok = False
             c.error(f"{nombre}: mismas cargas pero con columnas distintas: "
@@ -703,7 +715,7 @@ def cmd_conexiones(cfg: Config, c: Consola, a) -> int:
     """Prueba de conexión al data lake y a cada réplica del .env. Solo lectura: no escribe ni consulta DINARDAP."""
     import time
     paquetes = list(cfg.paquetes.values())
-    bases = [("data lake", cfg.db_canon)] + [(f"réplica {n}", d) for n, d in cfg.espejos.items()]
+    bases = [("data lake", cfg.db_canon)] + [(f"réplica {n} ({cfg.tipo_replica(n)})", d) for n, d in cfg.espejos.items()]
     c.titulo("Prueba de conexión a las bases del .env (solo lectura)")
     if not cfg.db_canon:
         c.error("DATALAKE_DSN: no está definida en .env.", 1)
@@ -725,7 +737,7 @@ def cmd_conexiones(cfg: Config, c: Consola, a) -> int:
             continue
         c.ok(f"Conectado en {(time.monotonic() - t0) * 1000:.0f} ms", 2)
         try:
-            for ch in repo.diagnosticar(conn, paquetes):
+            for ch in repo.diagnosticar(conn, paquetes, replica=nombre != "data lake"):
                 if ch.ok:
                     c.ok(ch.texto, 2)
                 else:
@@ -931,6 +943,7 @@ def cmd_calidad(cfg: Config, c: Consola, a) -> int:
     """SOLO LECTURA: indicadores de calidad (coherencia, integridad, volumen, cargas por día) de cada base.
     Escribe logs/calidad/calidad_<base>_<fecha>.md con solo conteos (apto para compartir como evidencia)."""
     from consumo import calidad as cal
+    from consumo.proceso import relaciones
     paquetes = [p for p in cfg.paquetes.values() if p.tabla]
     if a.base == "todas":
         bases = ["datalake", *cfg.espejos]
@@ -945,11 +958,12 @@ def cmd_calidad(cfg: Config, c: Consola, a) -> int:
         if b == "datalake":
             conn, nombre = _canon(cfg, c), "data lake"
         else:
-            conn, nombre = repo.conectar(cfg.espejos[b], b), f"réplica {b}"
+            conn, nombre = repo.conectar(cfg.espejos[b], b), f"réplica {b} ({cfg.tipo_replica(b)})"
             repo.verificar_tablas(conn, b, paquetes)
         c.titulo(f"Calidad · {nombre} · solo lectura")
         try:
-            tablas = [cal.medir(conn, p, a.dias) for p in paquetes]
+            tablas = [cal.medir(conn, p, a.dias, relaciones(cfg.paquetes, p)[1], b in cfg.vigentes)
+                      for p in paquetes]
         finally:
             conn.close()
         for t in tablas:
@@ -960,7 +974,7 @@ def cmd_calidad(cfg: Config, c: Consola, a) -> int:
                 c.tenue(f"{t.ambiguas} fila(s) con valores que no convierten: quedan NULL con el original en "
                         "raw_data (no es error)", 2)
             for d, filas, cargas, nuevas, sin in t.por_dia[-a.mostrar:]:
-                c.tenue(f"{d}: {filas:,} filas · {cargas:,} cargas · {nuevas:,} versiones nuevas · "
+                c.tenue(f"{d}: {filas:,} filas · {cargas:,} consultas con novedades · {nuevas:,} versiones nuevas · "
                         f"{sin:,} sin convertir", 2)
             problemas += t.diferencias + t.integridad
         carpeta = Path(cfg.dir_logs) / "calidad"
@@ -976,9 +990,9 @@ def cmd_calidad(cfg: Config, c: Consola, a) -> int:
 def cmd_estado(cfg: Config, c: Consola, a) -> int:
     canon = _canon(cfg, c)
     c.titulo("Estado de las tablas en el data lake")
-    for p, filas, claves, cargas, ultima in repo.resumen_tablas(canon, list(cfg.paquetes.values())):
+    for p, filas, claves, vigentes, ultima in repo.resumen_tablas(canon, list(cfg.paquetes.values())):
         cuando = f"última carga {ultima:%Y-%m-%d %H:%M}" if ultima else "vacía"
-        c.info(f"{p.tabla:<30} {filas:>8} filas · {claves:>6} claves · {cargas:>6} versiones · {cuando}", 1)
+        c.info(f"{p.tabla:<30} {filas:>8} filas · {vigentes:>8} vigentes · {claves:>6} claves · {cuando}", 1)
     canon.close()
     return OK
 
@@ -1065,7 +1079,7 @@ def construir_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("verificar", help="compara data lake vs réplicas")
     s.add_argument("--completo", action="store_true",
                    help="compara además todas las columnas de cada carga (más lento)")
-    sub.add_parser("estado", help="filas, claves y versiones por tabla")
+    sub.add_parser("estado", help="filas, vigentes y claves por tabla")
     s = sub.add_parser("calidad", help="SOLO LECTURA: indicadores de calidad (coherencia, integridad, volumen, "
                                        "cargas por día); escribe un informe con solo conteos en logs/calidad/")
     s.add_argument("--base", help="'datalake' (def.), el nombre de una réplica o 'todas'")

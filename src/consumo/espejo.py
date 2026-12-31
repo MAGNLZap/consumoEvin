@@ -1,13 +1,19 @@
 """Sincronización canónica -> espejos (N destinos) y verificación, sin tablas de control.
 
-Una carga se identifica por (columnas clave, version). Se comparan los conjuntos de cargas de la
-canónica y del espejo, y se copian las que faltan (COPY canónica -> COPY espejo, byte a byte).
-Como compara conjuntos completos, cada sincronización también repara huecos.
+Una carga es el conjunto de registros (todas sus versiones) de una misma consulta: las filas con la misma clave.
+Se compara la huella de cada carga y las que faltan o difieren se copian completas (borrar + COPY canónica ->
+COPY espejo, byte a byte): así llegan también los fines de vigencia (ended_at) y se reparan huecos.
 Cada espejo se actualiza en UNA transacción: o queda todo copiado o nada.
+
+Una réplica puede ser completa (idéntica a la canónica) o vigente (solo las filas con ended_at IS NULL, para
+análisis). En la vigente se compara contra lo vigente de la canónica: la carga que cambió se reemplaza y la que
+ya no tiene nada vigente se retira. Solo se retiran cargas que la canónica conoce: si no las conoce (p. ej. una
+conexión equivocada), se avisa y no se borran.
 """
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 
 import psycopg
@@ -22,41 +28,45 @@ LOTE = 200  # cargas por sentencia COPY
 class ResultadoSync:
     destino: str
     ok: bool
-    cargas: dict[str, int] = field(default_factory=dict)   # tabla -> cargas copiadas
+    cargas: dict[str, int] = field(default_factory=dict)   # tabla -> cargas copiadas (nuevas o con cambios)
     filas: dict[str, int] = field(default_factory=dict)    # tabla -> filas copiadas
     sobrantes: dict[str, int] = field(default_factory=dict)  # tabla -> cargas que el espejo tiene y la canónica no
     reparadas: dict[str, int] = field(default_factory=dict)  # tabla -> cargas que existían distintas y se recopiaron
+    retiradas: dict[str, int] = field(default_factory=dict)  # tabla -> cargas sin nada vigente quitadas (réplica vigente)
     error: str | None = None
 
 
-def _cargas(conn: psycopg.Connection, p: Paquete) -> dict[tuple, str]:
+def _huellas(conn: psycopg.Connection, p: Paquete, columnas: list[str], solo_vigentes: bool) -> dict[tuple, str]:
+    """clave -> md5 de esas columnas en todas las filas de la carga. Con zona horaria y formato de fecha fijos
+    para que el texto no dependa de la configuración de cada servidor."""
     k = ", ".join(columnas_clave(p))
-    return {tuple(r[:-1]): r[-1] for r in conn.execute(
-        f"SELECT DISTINCT {k}, version, content_hash FROM {nombre_tabla(p)}")}
-
-
-def huella_cargas(conn: psycopg.Connection, p: Paquete) -> dict[tuple, str]:
-    """(clave..., version) -> md5 de TODAS las columnas de todas sus filas (en orden de row_num).
-
-    A diferencia de content_hash (solo el contenido de la fuente), detecta columnas tipadas distintas, p. ej.
-    tras aplicar en el data lake una corrección de `consumo coherencia`. Se calcula con zona horaria y formato
-    de fecha fijos para que el texto no dependa de la configuración de cada servidor."""
-    k = ", ".join(columnas_clave(p))
-    fila = "ROW(" + ", ".join(columnas_tabla(p)) + ")::text"
+    orden = f"{p.registro}, version" if p.registro else "version"
     with conn.transaction():
         conn.execute("SET LOCAL TimeZone TO 'UTC'")
         conn.execute("SET LOCAL DateStyle TO 'ISO, YMD'")
         conn.execute("SET LOCAL extra_float_digits TO 3")
         return {tuple(r[:-1]): r[-1] for r in conn.execute(
-            f"SELECT {k}, version, md5(string_agg(md5({fila}), '' ORDER BY row_num)) "
-            f"FROM {nombre_tabla(p)} GROUP BY {k}, version")}
+            f"SELECT {k}, md5(string_agg(md5(ROW({', '.join(columnas)})::text), '' ORDER BY {orden})) "
+            f"FROM {nombre_tabla(p)}{' WHERE ended_at IS NULL' if solo_vigentes else ''} GROUP BY {k}")}
+
+
+def _cargas(conn: psycopg.Connection, p: Paquete, solo_vigentes: bool = False) -> dict[tuple, str]:
+    """Huella rápida: identidad, contenido y vigencia (sin las columnas tipadas)."""
+    return _huellas(conn, p, p.llave + ["version", "created_at", "ended_at", "content_hash"], solo_vigentes)
+
+
+def huella_cargas(conn: psycopg.Connection, p: Paquete, solo_vigentes: bool = False) -> dict[tuple, str]:
+    """Huella de TODAS las columnas. A diferencia de content_hash (solo el contenido de la fuente), detecta
+    columnas tipadas distintas, p. ej. tras aplicar en el data lake una corrección de `consumo coherencia`."""
+    return _huellas(conn, p, columnas_tabla(p), solo_vigentes)
 
 
 def sincronizar(canon: psycopg.Connection, destino: str, dsn: str, paquetes: list[Paquete],
-                reparar: bool = False) -> ResultadoSync:
-    """Copia al espejo las cargas que le faltan. Con `reparar`, además compara todas las columnas de cada
-    carga y vuelve a copiar (borrar + copiar, en la misma transacción) las que el espejo tiene distintas:
-    así una corrección aplicada en el data lake llega a las réplicas. El data lake nunca se modifica."""
+                reparar: bool = False, vigente: bool = False) -> ResultadoSync:
+    """Copia al espejo las cargas que le faltan o que cambiaron. Con `reparar`, además compara todas las
+    columnas de cada carga y vuelve a copiar las que el espejo tiene distintas: así una corrección aplicada en
+    el data lake llega a las réplicas. Con `vigente`, la réplica queda solo con las filas vigentes. El data
+    lake nunca se modifica."""
     res = ResultadoSync(destino=destino, ok=False)
     try:
         with psycopg.connect(dsn, connect_timeout=15, application_name="consumo-replica", autocommit=True) as esp:
@@ -65,22 +75,28 @@ def sincronizar(canon: psycopg.Connection, destino: str, dsn: str, paquetes: lis
                     if not p.tabla:
                         continue
                     t, cols, kcols = nombre_tabla(p), columnas_tabla(p), columnas_clave(p)
-                    en_canon, en_espejo = _cargas(canon, p), _cargas(esp, p)
-                    faltan = sorted(set(en_canon) - set(en_espejo), key=str)
-                    res.sobrantes[t] = len(set(en_espejo) - set(en_canon))
+                    en_canon, en_espejo = _cargas(canon, p, vigente), _cargas(esp, p)
+                    copiar = {c for c, h in en_canon.items() if en_espejo.get(c) != h}
+                    sobran = set(en_espejo) - set(en_canon)
+                    retirar = set()
+                    if vigente and sobran:   # claves que el data lake conoce, pero ya sin nada vigente
+                        retirar = sobran & {tuple(r) for r in canon.execute(
+                            f"SELECT DISTINCT {', '.join(kcols)} FROM {t}")}
+                    res.retiradas[t] = len(retirar)
+                    res.sobrantes[t] = len(sobran - retirar)
                     res.reparadas[t] = 0
-                    tupla = f"({', '.join(kcols + ['version'])})"
+                    tupla = f"({', '.join(kcols)})"
                     if reparar:
-                        h_canon, h_espejo = huella_cargas(canon, p), huella_cargas(esp, p)
-                        distintas = sorted((c for c in set(h_canon) & set(h_espejo) if h_canon[c] != h_espejo[c]),
-                                           key=str)
-                        for i in range(0, len(distintas), LOTE):
-                            lote = distintas[i:i + LOTE]
-                            marcas = ", ".join("(" + ", ".join(["%s"] * len(lote[0])) + ")" for _ in lote)
-                            esp.execute(f"DELETE FROM {t} WHERE {tupla} IN ({marcas})",
-                                        [v for carga in lote for v in carga])
+                        h_canon, h_espejo = huella_cargas(canon, p, vigente), huella_cargas(esp, p)
+                        distintas = {c for c, h in h_canon.items() if c in h_espejo and h_espejo[c] != h} - copiar
                         res.reparadas[t] = len(distintas)
-                        faltan = sorted(set(faltan) | set(distintas), key=str)
+                        copiar |= distintas
+                    faltan = sorted(copiar, key=str)
+                    reemplazar = [c for c in faltan if c in en_espejo] + sorted(retirar, key=str)
+                    for i in range(0, len(reemplazar), LOTE):
+                        lote = reemplazar[i:i + LOTE]
+                        marcas = ", ".join("(" + ", ".join(["%s"] * len(lote[0])) + ")" for _ in lote)
+                        esp.execute(f"DELETE FROM {t} WHERE {tupla} IN ({marcas})", [v for carga in lote for v in carga])
                     res.cargas[t] = len(faltan)
                     res.filas[t] = 0
                     for i in range(0, len(faltan), LOTE):
@@ -88,7 +104,8 @@ def sincronizar(canon: psycopg.Connection, destino: str, dsn: str, paquetes: lis
                         marcas = ", ".join("(" + ", ".join(["%s"] * len(lote[0])) + ")" for _ in lote)
                         params = [v for carga in lote for v in carga]
                         sel = psycopg.ClientCursor(canon).mogrify(
-                            f"SELECT {', '.join(cols)} FROM {t} WHERE {tupla} IN ({marcas})", params)
+                            f"SELECT {', '.join(cols)} FROM {t} WHERE {tupla} IN ({marcas})"
+                            + (" AND ended_at IS NULL" if vigente else ""), params)
                         with canon.cursor() as cc, esp.cursor() as ce:
                             with cc.copy(f"COPY ({sel}) TO STDOUT") as origen, \
                                  ce.copy(f"COPY {t} ({', '.join(cols)}) FROM STDIN") as dest:
@@ -101,20 +118,16 @@ def sincronizar(canon: psycopg.Connection, destino: str, dsn: str, paquetes: lis
     return res
 
 
-def huella(conn: psycopg.Connection, paquetes: list[Paquete]) -> dict[str, tuple]:
-    """Por tabla: (filas, cargas, md5 de clave|versión|hash de todas las cargas).
-
-    El orden del md5 usa COLLATE "C" (byte a byte): así no depende de la intercalación de cada servidor.
-    Sin eso, un data lake en es_EC/en_US y una réplica en otra intercalación ordenan distinto claves de texto
-    como '2026-18017' y '2026-18017R' y la huella difiere aunque los datos sean idénticos."""
+def huella(conn: psycopg.Connection, paquetes: list[Paquete], solo_vigentes: bool = False) -> dict[str, tuple]:
+    """Por tabla: (filas, cargas, md5 de la huella rápida de todas las cargas). Se ordena en Python: no depende de
+    la intercalación (collation) de cada servidor."""
     salida = {}
     for p in paquetes:
         if not p.tabla:
             continue
-        e = ("(" + " || '|' || ".join(f"{c}::text" for c in columnas_clave(p))
-             + " || '|' || version || '|' || content_hash) COLLATE \"C\"")
-        salida[nombre_tabla(p)] = tuple(conn.execute(
-            f"""SELECT count(*), count(DISTINCT ({', '.join(columnas_clave(p))}, version)),
-                       md5(coalesce(string_agg(DISTINCT {e}, ',' ORDER BY {e}), ''))
-                FROM {nombre_tabla(p)}""").fetchone())
+        cargas = _cargas(conn, p, solo_vigentes)
+        texto = "\n".join(sorted("|".join(map(str, c)) + "|" + h for c, h in cargas.items()))
+        filas = conn.execute(f"SELECT count(*) FROM {nombre_tabla(p)}"
+                             + (" WHERE ended_at IS NULL" if solo_vigentes else "")).fetchone()[0]
+        salida[nombre_tabla(p)] = (filas, len(cargas), hashlib.md5(texto.encode("utf-8")).hexdigest())
     return salida

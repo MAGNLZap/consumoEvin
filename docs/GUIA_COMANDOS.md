@@ -22,6 +22,7 @@ La configuración está en `.env`. Nunca se comparte ni se sube al repositorio, 
 | `DATALAKE_DSN` | Conexión al **data lake**, la única base donde escribe el proceso |
 | `REPLICAS` | Nombres de las **réplicas**, separados por coma (vacío = sin réplicas) |
 | `REPLICA_<NOMBRE>` | Conexión de cada réplica. Ejemplo: `REPLICAS=local_stage` → `REPLICA_LOCAL_STAGE=postgresql://...` |
+| `REPLICA_<NOMBRE>_TIPO` | Qué recibe la réplica: `completa` (todo el histórico; por defecto) o `vigente` (solo lo más actualizado, una fila por registro). Ejemplo: `REPLICA_LOCAL_STAGE_TIPO=vigente` |
 
 ## 1. Comprobar que todo está listo
 
@@ -87,8 +88,10 @@ En cada consulta:
 
 | Lo que devuelve DINARDAP | Lo que hace |
 |---|---|
-| Datos distintos a los guardados | Inserta una **versión nueva** (la anterior se conserva) |
-| Los mismos datos | **Nada**: "SIN CAMBIOS" |
+| Un núcleo o persona nuevo | Lo inserta |
+| Un registro que cambió | Inserta una **versión nueva solo de ese registro**; la anterior se conserva con fecha de fin (`ended_at`) |
+| Un registro que ya no viene | Le pone fecha de fin; no se borra. Si llegan menos núcleos que los que declara el evento, no se termina ninguno |
+| Los mismos datos, aunque en otro orden | **Nada**: "SIN CAMBIOS" |
 | Un error | **Nada** en la base: lo explica en pantalla y en `logs/` |
 
 Un evento completo (≈1 100 consultas) tardaba **≈12,5 minutos**; desde que se omiten los núcleos que fallan siempre, **≈8 minutos** (≈1 010 consultas). Las pausas son a propósito, para no bloquear DINARDAP.
@@ -135,14 +138,14 @@ Un núcleo suelto: `.\.venv\Scripts\consumo consultar 8143 4925`
 .\.venv\Scripts\consumo coherencia --base local_stage           # lo mismo en una réplica
 ```
 
-Cuando mejora el mapeo (p. ej. `sexo`/`sexoId` según la forma del valor, coordenadas con coma), las filas ya cargadas no se corrigen al volver a consultar: el contenido no cambió y sale «SIN CAMBIOS». El SQL generado cambia **solo columnas tipadas** (nunca `raw_data`, `version`, `row_num`, `created_at` ni `content_hash`) y solo donde la columna aún tiene el valor anterior, así que repetirlo no hace nada. Ejecutarlo con `psql` **solo en el data lake** y luego llevar la corrección a las réplicas:
+Cuando mejora el mapeo (p. ej. `sexo`/`sexoId` según la forma del valor, coordenadas con coma), las filas ya cargadas no se corrigen al volver a consultar: el contenido no cambió y sale «SIN CAMBIOS». El SQL generado cambia **solo columnas tipadas** (nunca `raw_data`, `version`, `created_at`, `ended_at` ni `content_hash`) y solo donde la columna aún tiene el valor anterior, así que repetirlo no hace nada. Ejecutarlo con `psql` **solo en el data lake** y luego llevar la corrección a las réplicas:
 
 ```powershell
 .\.venv\Scripts\consumo replicar --reparar        # copia lo que falta y recopia las cargas con columnas distintas
 .\.venv\Scripts\consumo verificar --completo      # compara todas las columnas: debe decir «idéntica» en cada réplica
 ```
 
-El `replicar` normal y el `verificar` normal solo comparan (clave, versión, `content_hash`) y no ven una corrección de columnas. `--reparar` vuelve a copiar cada carga distinta (borrado y copia en una sola transacción por réplica: si falla, la réplica queda como estaba); el data lake no se modifica. Repetirlo no hace nada. El archivo SQL contiene datos: no compartirlo.
+El `replicar` normal y el `verificar` normal solo comparan la identidad, el contenido y la vigencia (`version`, `created_at`, `ended_at`, `content_hash`) y no ven una corrección de columnas. `--reparar` vuelve a copiar cada carga distinta (borrado y copia en una sola transacción por réplica: si falla, la réplica queda como estaba); el data lake no se modifica. Repetirlo no hace nada. El archivo SQL contiene datos: no compartirlo.
 
 ### 3e. Calidad: evidencia diaria
 
@@ -151,7 +154,7 @@ El `replicar` normal y el `verificar` normal solo comparan (clave, versión, `co
 .\.venv\Scripts\consumo calidad --base todas    # data lake y cada réplica
 ```
 
-Solo lectura. Por tabla: coherencia con `raw_data` (esperado 0 diferencias), integridad de la metadata (sin `raw_data`/`content_hash`, más de un hash por carga, versiones faltantes: esperado 0), volumen (claves, cargas, filas, filas vigentes) y cargas por día (filas, versiones nuevas, filas sin convertir). Escribe `logs\calidad\calidad_<base>_<fecha>.md` con **solo conteos**: se puede compartir como evidencia. `scripts\diario.ps1` lo corre al final de cada día.
+Solo lectura. Por tabla: coherencia con `raw_data` (esperado 0 diferencias), integridad (metadata completa, versiones y vigencias correctas, miembros vigentes con su núcleo vigente, núcleos vigentes no menores al total del evento: esperado 0), volumen (claves, registros, filas, filas vigentes) y cargas por día (filas, versiones nuevas, filas sin convertir). Escribe `logs\calidad\calidad_<base>_<fecha>.md` con **solo conteos**: se puede compartir como evidencia. `scripts\diario.ps1` lo corre al final de cada día.
 
 ### 3d. Barrido de errores: qué falta y repetir solo eso
 
@@ -161,7 +164,7 @@ Solo lectura. Por tabla: coherencia con `raw_data` (esperado 0 diferencias), int
 .\.venv\Scripts\consumo barrido                                  # todos los eventos de logs/ (sin BD)
 ```
 
-Con `--prioridad`, la verdad es el **data lake**: por cada evento de la lista revisa si está la cabecera (8145), los núcleos de su versión vigente (8144) y qué núcleos no tienen ningún miembro cargado (8143). Lo que falta va a listas para `lote`. Los logs de la máquina, si existen, solo sirven para no repetir respuestas definitivas («no existe», la fuente respondió sin datos, falla persistente de la fuente); si se corre en otra máquina sin logs, lo que falta se consulta igual y no se pierde nada. Situación por evento: `COMPLETO`, `POR_BARRER`, `SIN_DATOS` (nada en el data lake), `SOLO_FALLA_DE_FUENTE`, `NO_EXISTE`.
+Con `--prioridad`, la verdad es el **data lake**: por cada evento de la lista revisa si está la cabecera (8145), los núcleos vigentes (8144; si son menos que `total_nucleos`, el evento se vuelve a pedir) y qué núcleos no tienen miembros vigentes (8143). Lo que falta va a listas para `lote`. Los logs de la máquina, si existen, solo sirven para no repetir respuestas definitivas («no existe», la fuente respondió sin datos, falla persistente de la fuente); si se corre en otra máquina sin logs, lo que falta se consulta igual y no se pierde nada. Situación por evento: `COMPLETO`, `POR_BARRER`, `SIN_DATOS` (nada en el data lake), `SOLO_FALLA_DE_FUENTE`, `NO_EXISTE`.
 
 Flujo diario: `lote prioridad.txt` → `barrido --prioridad prioridad.txt` → `lote` con las listas que indique → repetir el barrido hasta que el plan quede en 0.
 
@@ -180,12 +183,21 @@ Flujo diario: `lote prioridad.txt` → `barrido --prioridad prioridad.txt` → `
 ```powershell
 .\.venv\Scripts\consumo replicar                       # copia a todas las réplicas lo que les falte
 .\.venv\Scripts\consumo replicar --destino local_stage # solo una
-.\.venv\Scripts\consumo verificar                      # ¿réplicas idénticas al data lake?
+.\.venv\Scripts\consumo verificar                      # ¿cada réplica tiene lo que le toca?
 ```
 
-`replicar` **no consulta a DINARDAP**: copia del data lake a las réplicas solo las versiones que les faltan. Se puede repetir sin riesgo. También repara una réplica que se cayó a mitad de una carga.
+Cada réplica es de un tipo, según `REPLICA_<NOMBRE>_TIPO` en el `.env`:
 
-`verificar` debe terminar con `✔ local_stage: idéntica al data lake`.
+| Tipo | Contenido | Para qué |
+|---|---|---|
+| `completa` (por defecto) | Todas las versiones, idéntica al data lake | Respaldo; ver qué cambió y cuándo |
+| `vigente` | Solo `ended_at IS NULL`: una fila por registro | Análisis |
+
+En una `vigente`, el registro que cambia se reemplaza y el que la fuente deja de enviar se retira; su historia sigue en el data lake y en las completas. `version` puede empezar en 2 o más: es correcto. Para cambiar el tipo: editar el `.env`, `consumo replicar` y `consumo verificar --completo`. El `.env` de **todas** las máquinas que cargan debe decir lo mismo: si una no tiene el tipo, la trata como `completa` y le vuelve a copiar el histórico.
+
+`replicar` **no consulta a DINARDAP**: copia del data lake a las réplicas solo las cargas que les faltan o que cambiaron. Se puede repetir sin riesgo. También repara una réplica que se cayó a mitad de una carga.
+
+`verificar` debe terminar con `✔ <réplica>: idéntica al data lake` (completa) o `✔ <réplica>: idéntica a lo vigente del data lake` (vigente).
 
 ## 5. Cómo leer el resultado
 
@@ -193,7 +205,7 @@ Al final de `consultar` aparece un resumen:
 
 ```
 ▶ Resumen ...: CON_ERRORES en 751s
-   consultas: 1097 (incl. 6 reintento(s) diferido(s), 6 recuperada(s)) · nuevas versiones: 1 · sin cambios: 1001 · sin filas: 2 · errores: 86 · filas insertadas: 3
+   consultas: 1097 (incl. 6 reintento(s) diferido(s), 6 recuperada(s)) · con cambios: 1 · sin cambios: 1001 · sin filas: 2 · errores: 86 · filas insertadas: 3
    ritmo: 95.2 consultas/min · latencia media 331 ms · ...
    ✖ Consultas con error (86): ...
 ```

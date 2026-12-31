@@ -229,17 +229,17 @@ class ConexionFalsa:
 
 @pytest.fixture()
 def entorno(tmp_path, monkeypatch):
-    """Data lake en memoria con la misma regla append-only (nueva versión solo si cambia el hash)."""
+    """Data lake en memoria con la misma regla append-only (nueva versión solo si cambia algún registro)."""
     guardado, candados, syncs, conexiones = {}, [], [], []
 
-    def guardar(conn, p, parametros, h, m, inicio):
+    def guardar(conn, p, parametros, m, inicio, hijos=(), padre=None):
+        h = sorted(m.huellas)
         clave = (p.tabla, tuple(sorted(parametros.items())))
-        previo = guardado.get(clave)
-        if previo and previo[1] == h:
-            return repo.Resultado("SIN_CAMBIOS", previo[0], len(m.filas), None)
-        version = previo[0] + 1 if previo else 1
-        guardado[clave] = (version, h)
-        return repo.Resultado("NUEVA_VERSION", version, len(m.filas), None)
+        veces, previo = guardado.get(clave, (0, None))
+        n = 0 if previo == h else len(m.filas)
+        guardado[clave] = (veces + bool(n), h)
+        cambios = {"nuevos": n, "modificados": 0, "terminados": 0, "iguales": len(m.filas) - n}
+        return repo.Resultado("NUEVA_VERSION" if n else "SIN_CAMBIOS", len(m.filas), cambios, primera=previo is None)
 
     def canon(cfg, c):
         conn = ConexionFalsa()

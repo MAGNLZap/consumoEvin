@@ -2,14 +2,15 @@
 -- SNGR · Evaluación Inicial de Necesidades (EVIN): tablas de información sngrNN_<entidad>.
 -- GENERADO desde paquetes.toml: no editar a mano.
 -- Ejecutar en el data lake y en cada réplica. PostgreSQL >= 12.
--- Histórico append-only; metadata en: version, created_at, row_num, content_hash, raw_data.
+-- Histórico por registro: PK = id del registro + version; vigente = ended_at IS NULL.
+-- Metadata en: version, created_at, ended_at, content_hash, raw_data.
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
 -- Paquete 8144 MTDH_SGR_EVENT_NUCLEOS_FAMILIARES
 CREATE TABLE IF NOT EXISTS sngr01_nucleo_familiar (
     codigo_evento                            text NOT NULL,
-    nucleo_familiar_id                       bigint,
+    nucleo_familiar_id                       bigint NOT NULL,
     damnificado                              boolean,
     provincia_id                             integer,
     provincia                                text,
@@ -51,12 +52,15 @@ CREATE TABLE IF NOT EXISTS sngr01_nucleo_familiar (
     jefe_familia_tiene_carnet                boolean,
     version                                  integer NOT NULL,
     created_at                               timestamptz NOT NULL,
-    row_num                                  integer NOT NULL,
+    ended_at                                 timestamptz,
     content_hash                             char(64) NOT NULL,
     raw_data                                 jsonb NOT NULL,
-    CONSTRAINT pk_sngr01_nucleo_familiar PRIMARY KEY (codigo_evento, version, row_num)
+    CONSTRAINT pk_sngr01_nucleo_familiar PRIMARY KEY (codigo_evento, nucleo_familiar_id, version),
+    CONSTRAINT ck_sngr01_nucleo_familiar_vigencia CHECK (version >= 1 AND ended_at >= created_at)
 );
-COMMENT ON TABLE sngr01_nucleo_familiar IS 'Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): núcleos familiares registrados en un evento adverso. Fuente: DINARDAP paquete 8144, consultado por código de evento. 1 fila = 1 núcleo familiar con su edificación, informante y jefe de familia. Histórico append-only: la versión vigente de un evento es la de mayor version.';
+-- un solo vigente por id de la fuente
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sngr01_nucleo_familiar_vigente ON sngr01_nucleo_familiar (nucleo_familiar_id) WHERE ended_at IS NULL;
+COMMENT ON TABLE sngr01_nucleo_familiar IS 'Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): núcleos familiares registrados en un evento adverso. Fuente: DINARDAP paquete 8144, consultado por código de evento. 1 fila = 1 núcleo familiar con su edificación, informante y jefe de familia. Histórico por registro: cada cambio de un núcleo familiar agrega una versión. Vigente = ended_at IS NULL.';
 COMMENT ON COLUMN sngr01_nucleo_familiar.codigo_evento IS 'Código del evento consultado (parámetro de entrada; no viene en la respuesta). Ej: 2023-1803. [parámetro de entrada codigoEvento]';
 COMMENT ON COLUMN sngr01_nucleo_familiar.nucleo_familiar_id IS 'Id del núcleo familiar en la fuente. Único dentro del evento. Se usa para consultar sus miembros (paquete 8143). [campo DINARDAP ''nucleoFamiliarId'']';
 COMMENT ON COLUMN sngr01_nucleo_familiar.damnificado IS 'Indica si el núcleo es damnificado. [campo DINARDAP ''damnificado'']';
@@ -98,17 +102,17 @@ COMMENT ON COLUMN sngr01_nucleo_familiar.jefe_familia_cedula IS 'DATO PERSONAL. 
 COMMENT ON COLUMN sngr01_nucleo_familiar.jefe_familia_nombres IS 'DATO PERSONAL. Nombres del jefe de familia. [campo DINARDAP ''jefeFamiliaNombres'']';
 COMMENT ON COLUMN sngr01_nucleo_familiar.jefe_familia_apellidos IS 'DATO PERSONAL. Apellidos del jefe de familia. [campo DINARDAP ''jefeFamiliaApellidos'']';
 COMMENT ON COLUMN sngr01_nucleo_familiar.jefe_familia_tiene_carnet IS 'Indica si el jefe de familia tiene carnet de discapacidad. [campo DINARDAP ''jefeFamiliaTieneCarnet'']';
-COMMENT ON COLUMN sngr01_nucleo_familiar.version IS 'METADATA DEL PROCESO. Versión de la carga para la clave de consulta (1, 2, 3...). Se crea una versión nueva solo si el contenido devuelto por DINARDAP cambió. La vigente es la mayor.';
-COMMENT ON COLUMN sngr01_nucleo_familiar.created_at IS 'METADATA DEL PROCESO. Fecha y hora en que se guardó esta versión. Igual para todas las filas de la misma versión.';
-COMMENT ON COLUMN sngr01_nucleo_familiar.row_num IS 'METADATA DEL PROCESO. Posición de la fila dentro de la respuesta DINARDAP (1..n).';
-COMMENT ON COLUMN sngr01_nucleo_familiar.content_hash IS 'METADATA DEL PROCESO. SHA-256 del contenido completo de la respuesta (independiente del orden de las filas). Igual en todas las filas de la versión; si la siguiente consulta da el mismo hash no se inserta nada.';
+COMMENT ON COLUMN sngr01_nucleo_familiar.version IS 'METADATA DEL PROCESO. Versión del registro (1, 2, 3...). Aumenta solo si cambia el contenido de ese registro.';
+COMMENT ON COLUMN sngr01_nucleo_familiar.created_at IS 'METADATA DEL PROCESO. Fecha y hora en que se guardó esta versión del registro (inicio de vigencia).';
+COMMENT ON COLUMN sngr01_nucleo_familiar.ended_at IS 'METADATA DEL PROCESO. Fin de vigencia: el registro cambió o la fuente dejó de enviarlo. NULL = vigente.';
+COMMENT ON COLUMN sngr01_nucleo_familiar.content_hash IS 'METADATA DEL PROCESO. SHA-256 del contenido de este registro (JSON con claves ordenadas; no depende del orden de la respuesta ni del cruce sexo/sexoId).';
 COMMENT ON COLUMN sngr01_nucleo_familiar.raw_data IS 'METADATA DEL PROCESO. Fila tal cual llegó de DINARDAP (campo -> valor en texto, nombres originales). Respaldo de la conversión de tipos y registro de campos no mapeados.';
 
 -- ---------------------------------------------------------------------
 -- Paquete 8143 MTDH_SNGR_EVENT_MIEM_FAMILIARES
 CREATE TABLE IF NOT EXISTS sngr02_miembro_familiar (
     nucleo_familiar_id                       bigint NOT NULL,
-    miembro_familiar_id                      bigint,
+    miembro_familiar_id                      bigint NOT NULL,
     cedula                                   text,
     nombres                                  text,
     apellidos                                text,
@@ -135,12 +139,15 @@ CREATE TABLE IF NOT EXISTS sngr02_miembro_familiar (
     tipo_alojamiento_temporal_direccion      text,
     version                                  integer NOT NULL,
     created_at                               timestamptz NOT NULL,
-    row_num                                  integer NOT NULL,
+    ended_at                                 timestamptz,
     content_hash                             char(64) NOT NULL,
     raw_data                                 jsonb NOT NULL,
-    CONSTRAINT pk_sngr02_miembro_familiar PRIMARY KEY (nucleo_familiar_id, version, row_num)
+    CONSTRAINT pk_sngr02_miembro_familiar PRIMARY KEY (nucleo_familiar_id, miembro_familiar_id, version),
+    CONSTRAINT ck_sngr02_miembro_familiar_vigencia CHECK (version >= 1 AND ended_at >= created_at)
 );
-COMMENT ON TABLE sngr02_miembro_familiar IS 'Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): miembros (personas) de un núcleo familiar registrado en un evento adverso. Fuente: DINARDAP paquete 8143, consultado por id de núcleo familiar. 1 fila = 1 persona. Histórico append-only: la versión vigente de un núcleo es la de mayor version.';
+-- un solo vigente por id de la fuente
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sngr02_miembro_familiar_vigente ON sngr02_miembro_familiar (miembro_familiar_id) WHERE ended_at IS NULL;
+COMMENT ON TABLE sngr02_miembro_familiar IS 'Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): miembros (personas) de un núcleo familiar registrado en un evento adverso. Fuente: DINARDAP paquete 8143, consultado por id de núcleo familiar. 1 fila = 1 persona. Histórico por registro: cada cambio de un miembro agrega una versión. Vigente = ended_at IS NULL.';
 COMMENT ON COLUMN sngr02_miembro_familiar.nucleo_familiar_id IS 'Id del núcleo familiar consultado. Vincula con sngr01_nucleo_familiar.nucleo_familiar_id. [campo DINARDAP ''nucleoFamiliarId'']';
 COMMENT ON COLUMN sngr02_miembro_familiar.miembro_familiar_id IS 'Id de la persona en la fuente. [campo DINARDAP ''miembroFamiliarId'']';
 COMMENT ON COLUMN sngr02_miembro_familiar.cedula IS 'DATO PERSONAL. Cédula de la persona. Frecuentemente vacía (menores o sin documento). [campo DINARDAP ''cedula'']';
@@ -167,10 +174,10 @@ COMMENT ON COLUMN sngr02_miembro_familiar.tipo_alojamiento_temporal_id IS 'Id de
 COMMENT ON COLUMN sngr02_miembro_familiar.tipo_alojamiento_temporal IS 'Tipo de alojamiento temporal. Ej: En el mismo lote/vivienda. [campo DINARDAP ''tipoAlojamientoTemporal'']';
 COMMENT ON COLUMN sngr02_miembro_familiar.tipo_alojamiento_numero_contacto IS 'DATO PERSONAL. Teléfono de contacto en el alojamiento temporal. [campo DINARDAP ''tipoAlojamientoNumeroContacto'']';
 COMMENT ON COLUMN sngr02_miembro_familiar.tipo_alojamiento_temporal_direccion IS 'Dirección del alojamiento temporal. [campo DINARDAP ''tipoAlojamientoTemporalDireccion'']';
-COMMENT ON COLUMN sngr02_miembro_familiar.version IS 'METADATA DEL PROCESO. Versión de la carga para la clave de consulta (1, 2, 3...). Se crea una versión nueva solo si el contenido devuelto por DINARDAP cambió. La vigente es la mayor.';
-COMMENT ON COLUMN sngr02_miembro_familiar.created_at IS 'METADATA DEL PROCESO. Fecha y hora en que se guardó esta versión. Igual para todas las filas de la misma versión.';
-COMMENT ON COLUMN sngr02_miembro_familiar.row_num IS 'METADATA DEL PROCESO. Posición de la fila dentro de la respuesta DINARDAP (1..n).';
-COMMENT ON COLUMN sngr02_miembro_familiar.content_hash IS 'METADATA DEL PROCESO. SHA-256 del contenido completo de la respuesta (independiente del orden de las filas). Igual en todas las filas de la versión; si la siguiente consulta da el mismo hash no se inserta nada.';
+COMMENT ON COLUMN sngr02_miembro_familiar.version IS 'METADATA DEL PROCESO. Versión del registro (1, 2, 3...). Aumenta solo si cambia el contenido de ese registro.';
+COMMENT ON COLUMN sngr02_miembro_familiar.created_at IS 'METADATA DEL PROCESO. Fecha y hora en que se guardó esta versión del registro (inicio de vigencia).';
+COMMENT ON COLUMN sngr02_miembro_familiar.ended_at IS 'METADATA DEL PROCESO. Fin de vigencia: el registro cambió o la fuente dejó de enviarlo. NULL = vigente.';
+COMMENT ON COLUMN sngr02_miembro_familiar.content_hash IS 'METADATA DEL PROCESO. SHA-256 del contenido de este registro (JSON con claves ordenadas; no depende del orden de la respuesta ni del cruce sexo/sexoId).';
 COMMENT ON COLUMN sngr02_miembro_familiar.raw_data IS 'METADATA DEL PROCESO. Fila tal cual llegó de DINARDAP (campo -> valor en texto, nombres originales). Respaldo de la conversión de tipos y registro de campos no mapeados.';
 
 -- ---------------------------------------------------------------------
@@ -212,12 +219,15 @@ CREATE TABLE IF NOT EXISTS sngr03_evento (
     total_nucleos                            integer,
     version                                  integer NOT NULL,
     created_at                               timestamptz NOT NULL,
-    row_num                                  integer NOT NULL,
+    ended_at                                 timestamptz,
     content_hash                             char(64) NOT NULL,
     raw_data                                 jsonb NOT NULL,
-    CONSTRAINT pk_sngr03_evento PRIMARY KEY (codigo_evento, version, row_num)
+    CONSTRAINT pk_sngr03_evento PRIMARY KEY (codigo_evento, version),
+    CONSTRAINT ck_sngr03_evento_vigencia CHECK (version >= 1 AND ended_at >= created_at)
 );
-COMMENT ON TABLE sngr03_evento IS 'Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): cabecera del evento adverso (entidad ''SGR EVENTO''). Fuente: DINARDAP paquete 8145 (FUENT253), consultado por código de evento. 1 fila = 1 evento: tipo, estado, fecha, ubicación de referencia, descripción y estimaciones. Es el padre lógico de sngr01_nucleo_familiar (mismo codigo_evento). Histórico append-only: la versión vigente es la de mayor version.';
+-- un solo vigente por id de la fuente
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sngr03_evento_vigente ON sngr03_evento (codigo_evento) WHERE ended_at IS NULL;
+COMMENT ON TABLE sngr03_evento IS 'Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): cabecera del evento adverso (entidad ''SGR EVENTO''). Fuente: DINARDAP paquete 8145 (FUENT253), consultado por código de evento. 1 fila = 1 evento: tipo, estado, fecha, ubicación de referencia, descripción y estimaciones. Es el padre lógico de sngr01_nucleo_familiar (mismo codigo_evento). Histórico por registro: cada cambio de un evento agrega una versión. Vigente = ended_at IS NULL.';
 COMMENT ON COLUMN sngr03_evento.codigo_evento IS 'Código del evento consultado (parámetro de entrada). Une con sngr01_nucleo_familiar.codigo_evento. Ej: 2023-1803. [parámetro de entrada codigoEvento]';
 COMMENT ON COLUMN sngr03_evento.evento_id IS 'Id interno del evento en la fuente. [campo DINARDAP ''idEvento'']';
 COMMENT ON COLUMN sngr03_evento.codigo_evento_fuente IS 'Código del evento tal como lo devuelve la fuente (debe coincidir con codigo_evento). [campo DINARDAP ''codigoEvento'']';
@@ -251,9 +261,9 @@ COMMENT ON COLUMN sngr03_evento.estimacion_total_edificaciones IS 'Estimación d
 COMMENT ON COLUMN sngr03_evento.estimacion_afectados_poblacion IS 'Estimación de población afectada. [campo DINARDAP ''estimacionAfectadosPoblacion'']';
 COMMENT ON COLUMN sngr03_evento.estimacion_afectados_familias IS 'Estimación de familias afectadas. [campo DINARDAP ''estimacionAfectadosFamilias'']';
 COMMENT ON COLUMN sngr03_evento.estimacion_afectados_edificaciones IS 'Estimación de edificaciones afectadas. [campo DINARDAP ''estimacionAfectadosEdificaciones'']';
-COMMENT ON COLUMN sngr03_evento.total_nucleos IS 'Total de núcleos familiares del evento según la fuente. Control: debe coincidir con las filas de sngr01_nucleo_familiar del mismo codigo_evento y versión vigente. [campo DINARDAP ''totalNucleos'']';
-COMMENT ON COLUMN sngr03_evento.version IS 'METADATA DEL PROCESO. Versión de la carga para la clave de consulta (1, 2, 3...). Se crea una versión nueva solo si el contenido devuelto por DINARDAP cambió. La vigente es la mayor.';
-COMMENT ON COLUMN sngr03_evento.created_at IS 'METADATA DEL PROCESO. Fecha y hora en que se guardó esta versión. Igual para todas las filas de la misma versión.';
-COMMENT ON COLUMN sngr03_evento.row_num IS 'METADATA DEL PROCESO. Posición de la fila dentro de la respuesta DINARDAP (1..n).';
-COMMENT ON COLUMN sngr03_evento.content_hash IS 'METADATA DEL PROCESO. SHA-256 del contenido completo de la respuesta (independiente del orden de las filas). Igual en todas las filas de la versión; si la siguiente consulta da el mismo hash no se inserta nada.';
+COMMENT ON COLUMN sngr03_evento.total_nucleos IS 'Total de núcleos familiares del evento según la fuente. Control: debe coincidir con las filas vigentes (ended_at IS NULL) de sngr01_nucleo_familiar del mismo codigo_evento. [campo DINARDAP ''totalNucleos'']';
+COMMENT ON COLUMN sngr03_evento.version IS 'METADATA DEL PROCESO. Versión del registro (1, 2, 3...). Aumenta solo si cambia el contenido de ese registro.';
+COMMENT ON COLUMN sngr03_evento.created_at IS 'METADATA DEL PROCESO. Fecha y hora en que se guardó esta versión del registro (inicio de vigencia).';
+COMMENT ON COLUMN sngr03_evento.ended_at IS 'METADATA DEL PROCESO. Fin de vigencia: el registro cambió o la fuente dejó de enviarlo. NULL = vigente.';
+COMMENT ON COLUMN sngr03_evento.content_hash IS 'METADATA DEL PROCESO. SHA-256 del contenido de este registro (JSON con claves ordenadas; no depende del orden de la respuesta ni del cruce sexo/sexoId).';
 COMMENT ON COLUMN sngr03_evento.raw_data IS 'METADATA DEL PROCESO. Fila tal cual llegó de DINARDAP (campo -> valor en texto, nombres originales). Respaldo de la conversión de tipos y registro de campos no mapeados.';

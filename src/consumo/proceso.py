@@ -14,7 +14,6 @@ from consumo import repositorio as repo
 from consumo.config import Config, Paquete
 from consumo.consola import Consola
 from consumo.modelo import mapear, nombre_tabla
-from consumo.normalizar import hash_volcado
 from consumo.soap import ErrorConsulta, Respuesta, consultar, es_error_sngr, es_no_existe, explicar
 
 
@@ -87,6 +86,23 @@ def valores_cascada(c, parametros: dict[str, str], resp: Respuesta) -> tuple[lis
         if v not in (None, "") and v not in vistos:
             vistos.append(v)
     return vistos, disponibles
+
+
+def relaciones(paquetes: dict[int, Paquete], p: Paquete) -> tuple[list[tuple[str, str]], tuple[str, str] | None]:
+    """(hijos, padre) de un paquete según las cascadas por campo: un miembro depende de su núcleo. Cada uno es
+    (tabla, columna). Las cascadas por parámetro no cuentan: el evento puede no tener cabecera en la fuente."""
+    def dependencia(a: Paquete, c):
+        """(tabla y columna del id en el padre, tabla y columna de la clave en el hijo) o None."""
+        h = paquetes[c.paquete]
+        col = next((x.nombre for x in a.columnas if x.campo == c.desde_campo), None)
+        if a.tabla and h.tabla and col == a.id_natural:
+            return (nombre_tabla(a), col), (nombre_tabla(h), h.columna_clave(c.parametro))
+        return None
+
+    hijos = [d[1] for c in p.cascada if c.desde_campo and (d := dependencia(p, c))]
+    padres = [d[0] for a in paquetes.values() for c in a.cascada
+              if c.paquete == p.codigo and c.desde_campo and (d := dependencia(a, c))]
+    return hijos, padres[0] if padres else None
 
 
 class Proceso:
@@ -207,9 +223,16 @@ class Proceso:
                          "todas se guardan en la misma tabla.", nivel + 1)
         m = mapear(p, parametros, resp.filas)
         self._avisos_estructura(p, m, nivel)
-        h = hash_volcado(resp.filas, resp.entidades)
         try:
-            r = repo.guardar(self.canon, p, parametros, h, m, inicio)
+            r = repo.guardar(self.canon, p, parametros, m, inicio, *relaciones(self.cfg.paquetes, p))
+        except repo.ErrorDatos as e:
+            self.cont.errores += 1
+            self.cont.errores_detalle.append(f"{clave}: DATOS")
+            self.c.error(f"La respuesta no se guardó: {e}", nivel + 1)
+            self.c.info("Qué hacer: es un problema de la información de la fuente; lo que estaba guardado sigue "
+                        "igual. Informar el caso a la SNGR con estos ids.", nivel + 2)
+            self._evento(resultado="ERROR", error_tipo="DATOS", error=str(e), **base)
+            return False
         except repo.ErrorBD as e:
             self.cont.errores += 1
             self.cont.errores_detalle.append(f"{clave}: BD")
@@ -222,17 +245,22 @@ class Proceso:
         tabla = nombre_tabla(p)
         if r.resultado == "NUEVA_VERSION":
             self.cont.nuevas += 1
-            self.cont.filas += r.filas
-            if r.cambios:
-                d = r.cambios
-                det = f" · vs v{r.version - 1}: +{d['agregadas']} / −{d['eliminadas']} / ={d['iguales']} filas"
-            else:
-                det = " · primera carga"
-            self.c.ok(f"NUEVA VERSIÓN v{r.version} · {r.filas} filas → {tabla} en {seg:.1f}s{det}", nivel + 1)
+            self.cont.filas += r.cambios["nuevos"] + r.cambios["modificados"]
+            d = r.cambios
+            det = (" · primera carga" if r.primera else f" · {d['nuevos']} nuevos, {d['modificados']} modificados, "
+                   f"{d['terminados']} ya no vienen, {d['iguales']} iguales")
+            self.c.ok(f"CAMBIOS GUARDADOS · {r.filas} registros → {tabla} en {seg:.1f}s{det}", nivel + 1)
         else:
             self.cont.sin_cambios += 1
-            self.c.ok(f"SIN CAMBIOS · sigue vigente v{r.version} ({r.filas} filas) en {seg:.1f}s", nivel + 1)
-        self._evento(resultado=r.resultado, tabla=tabla, version=r.version, hash=h, cambios=r.cambios,
+            self.c.ok(f"SIN CAMBIOS · {r.filas} registros siguen iguales en {seg:.1f}s", nivel + 1)
+        if r.repetidas:
+            self.c.aviso(f"La fuente repitió {r.repetidas} registro(s) idénticos en la respuesta: se guarda uno solo.",
+                         nivel + 1)
+        if r.retenidos:
+            self.c.aviso(f"{r.retenidos} registro(s) no vinieron, pero llegaron menos que el total que declara la "
+                         "fuente: siguen vigentes hasta recibir la respuesta completa.", nivel + 1)
+        self._evento(resultado=r.resultado, tabla=tabla, cambios=r.cambios,
+                     repetidas=r.repetidas or None, retenidos=r.retenidos or None,
                      no_convertidos=dict(m.no_convertidos) or None, **base)
         return True
 

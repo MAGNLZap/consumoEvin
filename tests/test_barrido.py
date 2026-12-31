@@ -160,20 +160,20 @@ def test_barrido_bd(tmp_path):
         a.execute("DROP DATABASE IF EXISTS consumo_test_barrido WITH (FORCE)")
         a.execute("CREATE DATABASE consumo_test_barrido")
     dsn = admin.rsplit("/", 1)[0] + "/consumo_test_barrido"
-    meta = "now(), %s, 'h', '{}'"
+    meta = "now(), 'h', '{}'"
     with psycopg.connect(dsn, autocommit=True) as c:
         c.execute(ddl(list(paq.values())))
         # A: completo · B: sin cabecera (falla de la fuente en logs), núcleo 21 sin miembros (sin logs)
         # C: nada en la BD (nunca consultado) · D: cabecera, sin núcleos y la fuente respondió sin filas
         for cod in ("A", "D"):
-            c.execute(f"INSERT INTO sngr03_evento (codigo_evento, version, created_at, row_num, content_hash, raw_data) "
-                      f"VALUES (%s, 1, {meta})", (cod, 1))
-        for cod, ver, nucleo, fila in (("A", 1, 10, 1), ("B", 1, 99, 1), ("B", 2, 20, 1), ("B", 2, 21, 2)):
-            c.execute(f"INSERT INTO sngr01_nucleo_familiar (codigo_evento, nucleo_familiar_id, version, created_at, "
-                      f"row_num, content_hash, raw_data) VALUES (%s, %s, %s, {meta})", (cod, nucleo, ver, fila))
-        for nucleo in (10, 20):
-            c.execute(f"INSERT INTO sngr02_miembro_familiar (nucleo_familiar_id, version, created_at, row_num, "
-                      f"content_hash, raw_data) VALUES (%s, 1, {meta})", (nucleo, 1))
+            c.execute(f"INSERT INTO sngr03_evento (codigo_evento, version, created_at, content_hash, raw_data) "
+                      f"VALUES (%s, 1, {meta})", (cod,))
+        for cod, nucleo, fin in (("A", 10, None), ("B", 99, "2100-01-01"), ("B", 20, None), ("B", 21, None)):
+            c.execute(f"INSERT INTO sngr01_nucleo_familiar (codigo_evento, nucleo_familiar_id, version, ended_at, "
+                      f"created_at, content_hash, raw_data) VALUES (%s, %s, 1, %s, {meta})", (cod, nucleo, fin))
+        for nucleo, miembro, fin in ((10, 1, None), (20, 2, None), (21, 3, "2100-01-01")):   # 21: solo uno terminado
+            c.execute(f"INSERT INTO sngr02_miembro_familiar (nucleo_familiar_id, miembro_familiar_id, version, ended_at, "
+                      f"created_at, content_hash, raw_data) VALUES (%s, %s, 1, %s, {meta})", (nucleo, miembro, fin))
     sngr = '14:ERROR INESPERADO[{"title":"An error occurred","status":500}]'
     with open(tmp_path / "procesos_202612.jsonl", "w", encoding="utf-8") as f:
         for dia in (0, 1):
@@ -185,7 +185,7 @@ def test_barrido_bd(tmp_path):
     lista = ["A", "B", "C", "D"]
     estado = br.leer_bd(conn, tablas, lista)
     conn.close()
-    assert (estado["B"].nucleos, estado["B"].sin_miembros) == (2, ["21"])   # solo la versión vigente (no el 99)
+    assert (estado["B"].nucleos, estado["B"].sin_miembros) == (2, ["21"])   # solo lo vigente (no el 99)
     plan = br.planificar_bd(estado, lista, br.leer_consultas(tmp_path))
     assert plan.listas == {8145: ["C"], 8144: ["C"], 8143: ["21"]}
     assert {e.codigo: e.situacion for e in plan.eventos} == {
@@ -195,3 +195,7 @@ def test_barrido_bd(tmp_path):
     plan_fuente = br.planificar_bd(br.leer_bd(repo.conectar(dsn, "p"), tablas, lista), lista,
                                    br.leer_consultas(tmp_path), incluir_fuente=True)
     assert plan_fuente.listas[8145] == ["B", "C"]
+    with psycopg.connect(dsn, autocommit=True) as c:   # la cabecera declara 5 núcleos y A solo tiene 1: a medias
+        c.execute("UPDATE sngr03_evento SET total_nucleos = 5 WHERE codigo_evento = 'A'")
+    medias = br.planificar_bd(br.leer_bd(repo.conectar(dsn, "p"), tablas, lista), lista, br.leer_consultas(tmp_path))
+    assert "A" in medias.listas[8144] and medias.eventos[0].situacion == "POR_BARRER"

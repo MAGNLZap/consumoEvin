@@ -2,22 +2,22 @@
 
 Datos de la **Evaluación Inicial de Necesidades (EVIN)** que se levanta tras un evento adverso. La información pertenece a la **Secretaría Nacional de Gestión de Riesgos (SNGR)**, de ahí el prefijo `sngr` de las tablas, y se obtiene mediante el interoperador v2 de DINARDAP.
 
-> Generado desde `paquetes.toml` el 21-12-2026 con `consumo diccionario`. No editar a mano.
+> Generado desde `paquetes.toml` el 31-12-2026 con `consumo diccionario`. No editar a mano.
 
 | Tabla | Paquete DINARDAP | Clave de consulta | Llave primaria |
 |---|---|---|---|
-| `sngr01_nucleo_familiar` | 8144 MTDH_SGR_EVENT_NUCLEOS_FAMILIARES | codigo_evento | codigo_evento, version, row_num |
-| `sngr02_miembro_familiar` | 8143 MTDH_SNGR_EVENT_MIEM_FAMILIARES | nucleo_familiar_id | nucleo_familiar_id, version, row_num |
-| `sngr03_evento` | 8145 MTDH_SGR_EVENT_FUENT253 | codigo_evento | codigo_evento, version, row_num |
+| `sngr01_nucleo_familiar` | 8144 MTDH_SGR_EVENT_NUCLEOS_FAMILIARES | codigo_evento | codigo_evento, nucleo_familiar_id, version |
+| `sngr02_miembro_familiar` | 8143 MTDH_SNGR_EVENT_MIEM_FAMILIARES | nucleo_familiar_id | nucleo_familiar_id, miembro_familiar_id, version |
+| `sngr03_evento` | 8145 MTDH_SGR_EVENT_FUENT253 | codigo_evento | codigo_evento, version |
 
 ## `sngr01_nucleo_familiar`
 
-Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): núcleos familiares registrados en un evento adverso. Fuente: DINARDAP paquete 8144, consultado por código de evento. 1 fila = 1 núcleo familiar con su edificación, informante y jefe de familia. Histórico append-only: la versión vigente de un evento es la de mayor version.
+Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): núcleos familiares registrados en un evento adverso. Fuente: DINARDAP paquete 8144, consultado por código de evento. 1 fila = 1 núcleo familiar con su edificación, informante y jefe de familia. Histórico por registro: cada cambio de un núcleo familiar agrega una versión. Vigente = ended_at IS NULL.
 
 | # | Columna | Tipo | Origen | Descripción |
 |---|---|---|---|---|
 | 1 | `codigo_evento` (PK) | text | parámetro `codigoEvento` | Código del evento consultado (parámetro de entrada; no viene en la respuesta). Ej: 2023-1803. |
-| 2 | `nucleo_familiar_id` | bigint | `nucleoFamiliarId` | Id del núcleo familiar en la fuente. Único dentro del evento. Se usa para consultar sus miembros (paquete 8143). |
+| 2 | `nucleo_familiar_id` (PK) | bigint | `nucleoFamiliarId` | Id del núcleo familiar en la fuente. Único dentro del evento. Se usa para consultar sus miembros (paquete 8143). |
 | 3 | `damnificado` | boolean | `damnificado` | Indica si el núcleo es damnificado. |
 | 4 | `provincia_id` | integer | `provinciaId` | Id de la provincia. |
 | 5 | `provincia` | text | `provincia` | Nombre de la provincia. |
@@ -60,12 +60,12 @@ Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión
 
 ## `sngr02_miembro_familiar`
 
-Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): miembros (personas) de un núcleo familiar registrado en un evento adverso. Fuente: DINARDAP paquete 8143, consultado por id de núcleo familiar. 1 fila = 1 persona. Histórico append-only: la versión vigente de un núcleo es la de mayor version.
+Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): miembros (personas) de un núcleo familiar registrado en un evento adverso. Fuente: DINARDAP paquete 8143, consultado por id de núcleo familiar. 1 fila = 1 persona. Histórico por registro: cada cambio de un miembro agrega una versión. Vigente = ended_at IS NULL.
 
 | # | Columna | Tipo | Origen | Descripción |
 |---|---|---|---|---|
 | 1 | `nucleo_familiar_id` (PK) | bigint | `nucleoFamiliarId` | Id del núcleo familiar consultado. Vincula con sngr01_nucleo_familiar.nucleo_familiar_id. |
-| 2 | `miembro_familiar_id` | bigint | `miembroFamiliarId` | Id de la persona en la fuente. |
+| 2 | `miembro_familiar_id` (PK) | bigint | `miembroFamiliarId` | Id de la persona en la fuente. |
 | 3 | `cedula` | text | `cedula` | DATO PERSONAL. Cédula de la persona. Frecuentemente vacía (menores o sin documento). |
 | 4 | `nombres` | text | `nombres` | DATO PERSONAL. Nombres. |
 | 5 | `apellidos` | text | `apellidos` | DATO PERSONAL. Apellidos. |
@@ -93,7 +93,7 @@ Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión
 
 ## `sngr03_evento`
 
-Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): cabecera del evento adverso (entidad 'SGR EVENTO'). Fuente: DINARDAP paquete 8145 (FUENT253), consultado por código de evento. 1 fila = 1 evento: tipo, estado, fecha, ubicación de referencia, descripción y estimaciones. Es el padre lógico de sngr01_nucleo_familiar (mismo codigo_evento). Histórico append-only: la versión vigente es la de mayor version.
+Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): cabecera del evento adverso (entidad 'SGR EVENTO'). Fuente: DINARDAP paquete 8145 (FUENT253), consultado por código de evento. 1 fila = 1 evento: tipo, estado, fecha, ubicación de referencia, descripción y estimaciones. Es el padre lógico de sngr01_nucleo_familiar (mismo codigo_evento). Histórico por registro: cada cambio de un evento agrega una versión. Vigente = ended_at IS NULL.
 
 | # | Columna | Tipo | Origen | Descripción |
 |---|---|---|---|---|
@@ -130,7 +130,7 @@ Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión
 | 31 | `estimacion_afectados_poblacion` | integer | `estimacionAfectadosPoblacion` | Estimación de población afectada. |
 | 32 | `estimacion_afectados_familias` | integer | `estimacionAfectadosFamilias` | Estimación de familias afectadas. |
 | 33 | `estimacion_afectados_edificaciones` | integer | `estimacionAfectadosEdificaciones` | Estimación de edificaciones afectadas. |
-| 34 | `total_nucleos` | integer | `totalNucleos` | Total de núcleos familiares del evento según la fuente. Control: debe coincidir con las filas de sngr01_nucleo_familiar del mismo codigo_evento y versión vigente. |
+| 34 | `total_nucleos` | integer | `totalNucleos` | Total de núcleos familiares del evento según la fuente. Control: debe coincidir con las filas vigentes (ended_at IS NULL) de sngr01_nucleo_familiar del mismo codigo_evento. |
 
 ## Cómo se enlazan las tablas
 
@@ -143,25 +143,21 @@ sngr03_evento ──codigo_evento (1→N)──▶ sngr01_nucleo_familiar ──
 | `sngr03_evento` | `sngr01_nucleo_familiar` | `codigo_evento` | 1 → N | Un evento tiene muchos núcleos familiares. Los dos paquetes (8145 y 8144) se consultan con el mismo código de evento. |
 | `sngr01_nucleo_familiar` | `sngr02_miembro_familiar` | `nucleo_familiar_id` | 1 → N | Un núcleo tiene muchas personas. El 8143 se consulta con cada nucleo_familiar_id que devuelve el 8144. |
 
-- **Versión vigente.** Cada tabla se versiona por su propia clave (evento: codigo_evento; núcleos: codigo_evento; miembros: nucleo_familiar_id). Para unir, tomar la versión mayor de cada una, como en el SQL.
-- **Control de completitud.** sngr03_evento.total_nucleos debe ser igual a los núcleos de sngr01 en su versión vigente. Si los miembros cargados son menos, faltan núcleos cuyo 8143 falló (ver logs).
+- **Datos vigentes.** Cada registro (evento, núcleo o persona) lleva sus propias versiones. Para ver lo actual, filtrar ended_at IS NULL en cada tabla, como en el SQL. No usar max(version).
+- **Cómo estaba en una fecha.** Filtrar created_at <= fecha AND (ended_at IS NULL OR ended_at > fecha) en cada tabla. Las fechas son las de nuestras cargas, no las del sistema de la SNGR.
+- **Control de completitud.** sngr03_evento.total_nucleos debe ser igual a los núcleos vigentes de sngr01. Si los miembros cargados son menos, faltan núcleos cuyo 8143 falló (ver logs).
 - **Ubicación.** La provincia, cantón y parroquia del evento son de referencia (zona del evento). Para analizar la afectación usar la ubicación de cada núcleo.
 - **Fecha.** fecha_ocurrencia llega como medianoche UTC: para la fecha del evento usar (fecha_ocurrencia AT TIME ZONE 'UTC')::date; en hora de Ecuador se ve como el día anterior.
 
 ```sql
--- Un evento con sus núcleos y personas, tomando la versión vigente de cada tabla
-WITH ev AS (SELECT * FROM sngr03_evento e
-            WHERE version = (SELECT max(version) FROM sngr03_evento WHERE codigo_evento = e.codigo_evento)),
-     nu AS (SELECT * FROM sngr01_nucleo_familiar n
-            WHERE version = (SELECT max(version) FROM sngr01_nucleo_familiar WHERE codigo_evento = n.codigo_evento)),
-     mi AS (SELECT * FROM sngr02_miembro_familiar m
-            WHERE version = (SELECT max(version) FROM sngr02_miembro_familiar WHERE nucleo_familiar_id = m.nucleo_familiar_id))
+-- Un evento con sus núcleos y personas vigentes
 SELECT ev.codigo_evento, ev.tipo_evento, ev.total_nucleos,
        count(DISTINCT nu.nucleo_familiar_id) AS nucleos_cargados,
        count(mi.miembro_familiar_id)         AS personas_cargadas
-FROM ev
-JOIN nu      ON nu.codigo_evento = ev.codigo_evento
-LEFT JOIN mi ON mi.nucleo_familiar_id = nu.nucleo_familiar_id
+FROM sngr03_evento ev
+JOIN sngr01_nucleo_familiar nu       ON nu.codigo_evento = ev.codigo_evento AND nu.ended_at IS NULL
+LEFT JOIN sngr02_miembro_familiar mi ON mi.nucleo_familiar_id = nu.nucleo_familiar_id AND mi.ended_at IS NULL
+WHERE ev.ended_at IS NULL
 GROUP BY 1, 2, 3;
 ```
 
@@ -205,8 +201,8 @@ Según la SNGR, esta información contribuye a la caracterización de la poblaci
 
 | Columna | Tipo | Descripción |
 |---|---|---|
-| `version` | integer | Versión de la carga para la clave de consulta (1, 2, 3...). Se crea una versión nueva solo si el contenido devuelto por DINARDAP cambió. La vigente es la mayor. |
-| `created_at` | timestamptz | Fecha y hora en que se guardó esta versión. Igual para todas las filas de la misma versión. |
-| `row_num` | integer | Posición de la fila dentro de la respuesta DINARDAP (1..n). |
-| `content_hash` | char(64) | SHA-256 del contenido completo de la respuesta (independiente del orden de las filas). Igual en todas las filas de la versión; si la siguiente consulta da el mismo hash no se inserta nada. |
+| `version` | integer | Versión del registro (1, 2, 3...). Aumenta solo si cambia el contenido de ese registro. |
+| `created_at` | timestamptz | Fecha y hora en que se guardó esta versión del registro (inicio de vigencia). |
+| `ended_at` | timestamptz | Fin de vigencia: el registro cambió o la fuente dejó de enviarlo. NULL = vigente. |
+| `content_hash` | char(64) | SHA-256 del contenido de este registro (JSON con claves ordenadas; no depende del orden de la respuesta ni del cruce sexo/sexoId). |
 | `raw_data` | jsonb | Fila tal cual llegó de DINARDAP (campo -> valor en texto, nombres originales). Respaldo de la conversión de tipos y registro de campos no mapeados. |

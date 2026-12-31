@@ -10,6 +10,10 @@
 #             campo "param:<nombre>" = el valor sale del parámetro de entrada, no de la respuesta
 # tipos     : text | integer | bigint | numeric | boolean | date | timestamp | timestamptz
 #             coordenada | altitud = numeric en la BD; solo cambia cómo se lee el texto (coma, °, GMS, msnm)
+# registro  : columna con el id del registro en la fuente (PK = clave + registro + version). Sin ella, cada
+#             consulta devuelve un solo registro y la PK es clave + version
+# total_en  : [tabla, columna] con el total que la fuente declara para la misma clave. Si llegan menos, los que
+#             faltan no se dan por terminados (la respuesta puede estar incompleta)
 # intercambiables : pares de campos que la fuente puede enviar cruzados; se asignan según la forma del valor
 # cascada   : al consultar este paquete se consultan los hijos. Entrada normal: 8145 (evento)
 #             -> 8144 (núcleos del evento) -> 8143 (miembros de cada núcleo).
@@ -21,8 +25,10 @@
 nombre = "MTDH_SGR_EVENT_NUCLEOS_FAMILIARES"
 parametros = ["codigoEvento"]
 tabla = "sngr01_nucleo_familiar"
-descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): núcleos familiares registrados en un evento adverso. Fuente: DINARDAP paquete 8144, consultado por código de evento. 1 fila = 1 núcleo familiar con su edificación, informante y jefe de familia. Histórico append-only: la versión vigente de un evento es la de mayor version."
+descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): núcleos familiares registrados en un evento adverso. Fuente: DINARDAP paquete 8144, consultado por código de evento. 1 fila = 1 núcleo familiar con su edificación, informante y jefe de familia. Histórico por registro: cada cambio de un núcleo familiar agrega una versión. Vigente = ended_at IS NULL."
 clave = { codigoEvento = "codigo_evento" }
+registro = "nucleo_familiar_id"
+total_en = ["sngr03_evento", "total_nucleos"]
 columnas = [
   ["param:codigoEvento", "codigo_evento", "text", "Código del evento consultado (parámetro de entrada; no viene en la respuesta). Ej: 2023-1803."],
   ["nucleoFamiliarId", "nucleo_familiar_id", "bigint", "Id del núcleo familiar en la fuente. Único dentro del evento. Se usa para consultar sus miembros (paquete 8143)."],
@@ -77,8 +83,9 @@ columnas = [
 nombre = "MTDH_SNGR_EVENT_MIEM_FAMILIARES"
 parametros = ["nucleoFamiliarId"]
 tabla = "sngr02_miembro_familiar"
-descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): miembros (personas) de un núcleo familiar registrado en un evento adverso. Fuente: DINARDAP paquete 8143, consultado por id de núcleo familiar. 1 fila = 1 persona. Histórico append-only: la versión vigente de un núcleo es la de mayor version."
+descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): miembros (personas) de un núcleo familiar registrado en un evento adverso. Fuente: DINARDAP paquete 8143, consultado por id de núcleo familiar. 1 fila = 1 persona. Histórico por registro: cada cambio de un miembro agrega una versión. Vigente = ended_at IS NULL."
 clave = { nucleoFamiliarId = "nucleo_familiar_id" }
+registro = "miembro_familiar_id"
 # La fuente enviaba sexo/sexoId con los nombres cruzados y los corrigió el 20-12-2026: en cada fila se asignan
 # según la forma del valor (el id numérico → sexo_id, el texto → sexo). Decisión del usuario, 21-12-2026.
 intercambiables = [["sexo", "sexoId"]]
@@ -116,7 +123,7 @@ columnas = [
 nombre = "MTDH_SGR_EVENT_FUENT253"
 parametros = ["codigoEvento"]
 tabla = "sngr03_evento"
-descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): cabecera del evento adverso (entidad 'SGR EVENTO'). Fuente: DINARDAP paquete 8145 (FUENT253), consultado por código de evento. 1 fila = 1 evento: tipo, estado, fecha, ubicación de referencia, descripción y estimaciones. Es el padre lógico de sngr01_nucleo_familiar (mismo codigo_evento). Histórico append-only: la versión vigente es la de mayor version."
+descripcion = "Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos (SNGR): cabecera del evento adverso (entidad 'SGR EVENTO'). Fuente: DINARDAP paquete 8145 (FUENT253), consultado por código de evento. 1 fila = 1 evento: tipo, estado, fecha, ubicación de referencia, descripción y estimaciones. Es el padre lógico de sngr01_nucleo_familiar (mismo codigo_evento). Histórico por registro: cada cambio de un evento agrega una versión. Vigente = ended_at IS NULL."
 clave = { codigoEvento = "codigo_evento" }
 columnas = [
   ["param:codigoEvento", "codigo_evento", "text", "Código del evento consultado (parámetro de entrada). Une con sngr01_nucleo_familiar.codigo_evento. Ej: 2023-1803."],
@@ -152,7 +159,7 @@ columnas = [
   ["estimacionAfectadosPoblacion", "estimacion_afectados_poblacion", "integer", "Estimación de población afectada."],
   ["estimacionAfectadosFamilias", "estimacion_afectados_familias", "integer", "Estimación de familias afectadas."],
   ["estimacionAfectadosEdificaciones", "estimacion_afectados_edificaciones", "integer", "Estimación de edificaciones afectadas."],
-  ["totalNucleos", "total_nucleos", "integer", "Total de núcleos familiares del evento según la fuente. Control: debe coincidir con las filas de sngr01_nucleo_familiar del mismo codigo_evento y versión vigente."],
+  ["totalNucleos", "total_nucleos", "integer", "Total de núcleos familiares del evento según la fuente. Control: debe coincidir con las filas vigentes (ended_at IS NULL) de sngr01_nucleo_familiar del mismo codigo_evento."],
 ]
 
   [[paquete.8145.cascada]]

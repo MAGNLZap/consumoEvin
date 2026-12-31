@@ -109,13 +109,13 @@ def bd():
     with psycopg.connect(destino, autocommit=True) as c:
         c.execute(ddl(list(PAQ.values())))
         ins = ("INSERT INTO sngr02_miembro_familiar (nucleo_familiar_id, miembro_familiar_id, sexo_id, sexo, "
-               "version, created_at, row_num, content_hash, raw_data) VALUES (%s, %s, %s, %s, 1, now(), %s, %s, %s)")
+               "version, created_at, content_hash, raw_data) VALUES (%s, %s, %s, %s, 1, now(), %s, %s)")
         # cargado con el mapeo viejo: 19-12 correcto; 20-12 en adelante, sexo_id NULL y el id en la columna texto
-        c.execute(ins, (1, 11, 1, "Hombre", 1, "h1", '{"sexo": "1", "sexoId": "Hombre", "miembroFamiliarId": "11"}'))
-        c.execute(ins, (2, 21, None, "2", 1, "h2", '{"sexo": "Mujer", "sexoId": "2", "miembroFamiliarId": "21"}'))
-        c.execute(ins, (2, 22, None, "1", 2, "h2", '{"sexo": "Hombre", "sexoId": "1", "miembroFamiliarId": "22"}'))
+        c.execute(ins, (1, 11, 1, "Hombre", "h1", '{"sexo": "1", "sexoId": "Hombre", "miembroFamiliarId": "11"}'))
+        c.execute(ins, (2, 21, None, "2", "h2", '{"sexo": "Mujer", "sexoId": "2", "miembroFamiliarId": "21"}'))
+        c.execute(ins, (2, 22, None, "1", "h3", '{"sexo": "Hombre", "sexoId": "1", "miembroFamiliarId": "22"}'))
         c.execute("INSERT INTO sngr03_evento (codigo_evento, coord_latitud, coord_longitud, version, created_at, "
-                  "row_num, content_hash, raw_data) VALUES ('E 1', NULL, -78.5, 1, now(), 1, 'h3', "
+                  "content_hash, raw_data) VALUES ('E 1', NULL, -78.5, 1, now(), 'h3', "
                   "'{\"coordLatitud\": \"0,6227\", \"coordLongitud\": \"-78.5\"}')")
     conn = repo.conectar(destino, "prueba")
     yield conn, destino
@@ -123,7 +123,7 @@ def bd():
 
 
 def _estado(conn):
-    return conn.execute("SELECT nucleo_familiar_id, row_num, sexo_id, sexo, raw_data::text, content_hash, version "
+    return conn.execute("SELECT nucleo_familiar_id, miembro_familiar_id, sexo_id, sexo, raw_data::text, content_hash, version "
                         "FROM sngr02_miembro_familiar ORDER BY 1, 2").fetchall()
 
 
@@ -170,7 +170,7 @@ def test_corregir_solo_el_data_lake_y_reparar_las_replicas(bd, tmp_path):
 
     with psycopg.connect(replica, autocommit=True) as r:
         miembros = next(p for p in paquetes if p.tabla == "sngr02_miembro_familiar")
-        # verificar/replicar normales no lo ven: mismas (clave, versión, content_hash)
+        # verificar/replicar normales no lo ven: misma identidad, contenido y vigencia
         assert esp.huella(conn, paquetes) == esp.huella(r, paquetes)
         assert esp.huella_cargas(conn, miembros) != esp.huella_cargas(r, miembros)
         normal = esp.sincronizar(conn, "rep", replica, paquetes)
@@ -183,7 +183,7 @@ def test_corregir_solo_el_data_lake_y_reparar_las_replicas(bd, tmp_path):
         for p in paquetes:
             assert esp.huella_cargas(conn, p) == esp.huella_cargas(r, p)
         assert r.execute("SELECT sexo_id, sexo FROM sngr02_miembro_familiar WHERE nucleo_familiar_id = 2 "
-                         "ORDER BY row_num").fetchall() == [(2, "Mujer"), (1, "Hombre")]
+                         "ORDER BY miembro_familiar_id").fetchall() == [(2, "Mujer"), (1, "Hombre")]
         again = esp.sincronizar(conn, "rep", replica, paquetes, reparar=True)   # repetir no hace nada
         assert again.ok and sum(again.reparadas.values()) == 0 and sum(again.cargas.values()) == 0
 
@@ -194,7 +194,7 @@ def test_calidad_indicadores(bd, tmp_path):
     paquetes = {p.tabla: p for p in PAQ.values() if p.tabla}
     m = cal.medir(conn, paquetes["sngr02_miembro_familiar"], 30)
     # fila 1 (formato viejo, bien): no cuenta; filas 2 y 3 (formato nuevo sin corregir): sexo_id NULL con id
-    assert (m.diferencias, m.integridad, m.filas, m.claves, m.cargas, m.vigentes) == (4, 0, 3, 2, 2, 3)
+    assert (m.diferencias, m.integridad, m.filas, m.claves, m.registros, m.vigentes) == (4, 0, 3, 2, 3, 3)
     assert [(f[1], f[4]) for f in m.por_dia] == [(3, 2)]
     e = cal.medir(conn, paquetes["sngr03_evento"], 30)
     assert (e.diferencias, e.por_dia[0][4]) == (1, 1)

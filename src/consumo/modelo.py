@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter
@@ -10,20 +11,20 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from consumo.config import Paquete
+from consumo.normalizar import json_canonico
 from consumo.soap import Fila
 
 # (columna, tipo SQL, comentario) — metadata del proceso, igual en todas las tablas.
 METADATA = [
     ("version", "integer NOT NULL",
-     "Versión de la carga para la clave de consulta (1, 2, 3...). Se crea una versión nueva solo si el "
-     "contenido devuelto por DINARDAP cambió. La vigente es la mayor."),
+     "Versión del registro (1, 2, 3...). Aumenta solo si cambia el contenido de ese registro."),
     ("created_at", "timestamptz NOT NULL",
-     "Fecha y hora en que se guardó esta versión. Igual para todas las filas de la misma versión."),
-    ("row_num", "integer NOT NULL",
-     "Posición de la fila dentro de la respuesta DINARDAP (1..n)."),
+     "Fecha y hora en que se guardó esta versión del registro (inicio de vigencia)."),
+    ("ended_at", "timestamptz",
+     "Fin de vigencia: el registro cambió o la fuente dejó de enviarlo. NULL = vigente."),
     ("content_hash", "char(64) NOT NULL",
-     "SHA-256 del contenido completo de la respuesta (independiente del orden de las filas). "
-     "Igual en todas las filas de la versión; si la siguiente consulta da el mismo hash no se inserta nada."),
+     "SHA-256 del contenido de este registro (JSON con claves ordenadas; no depende del orden de la respuesta "
+     "ni del cruce sexo/sexoId)."),
     ("raw_data", "jsonb NOT NULL",
      "Fila tal cual llegó de DINARDAP (campo -> valor en texto, nombres originales). "
      "Respaldo de la conversión de tipos y registro de campos no mapeados."),
@@ -120,6 +121,7 @@ def convertir(valor: str | None, tipo: str):
 class Mapeo:
     filas: list[tuple] = field(default_factory=list)       # valores tipados por columna, en orden de paquete.columnas
     origen: list[str] = field(default_factory=list)        # raw_data (json) por fila
+    huellas: list[str] = field(default_factory=list)       # content_hash por fila
     no_convertidos: Counter = field(default_factory=Counter)   # columna -> cantidad de valores puestos en NULL
     ejemplos: dict[str, str] = field(default_factory=dict)     # columna -> primer valor que no convirtió
     campos_nuevos: list[str] = field(default_factory=list)     # campos que llegaron y no están mapeados
@@ -160,6 +162,12 @@ def asignar_intercambiables(paquete: Paquete, datos: dict) -> tuple[dict, int]:
             datos = {**datos, a: vb, b: va}
             cruzados += 1
     return datos, cruzados
+
+
+def huella_registro(paquete: Paquete, datos: dict) -> str:
+    """content_hash de un registro: SHA-256 de su JSON canónico con los pares intercambiables ya ordenados.
+    Así, ni el orden de la respuesta ni un cruce de nombres de la fuente (sexo/sexoId) cuentan como cambio."""
+    return hashlib.sha256(json_canonico(asignar_intercambiables(paquete, datos)[0]).encode("utf-8")).hexdigest()
 
 
 def origen_columna(p: Paquete, c) -> str:
@@ -205,6 +213,7 @@ def mapear(paquete: Paquete, parametros: dict[str, str], filas: list[Fila]) -> M
                 m.ejemplos.setdefault(c.nombre, bruto)
         m.filas.append(tuple(valores))
         m.origen.append(json.dumps(f.datos, ensure_ascii=False))
+        m.huellas.append(huella_registro(paquete, f.datos))
     return m
 
 
@@ -236,7 +245,8 @@ def ddl(paquetes: list[Paquete], esquema: str | None = None) -> str:
         "-- SNGR · Evaluación Inicial de Necesidades (EVIN): tablas de información sngrNN_<entidad>.",
         "-- GENERADO desde paquetes.toml: no editar a mano.",
         "-- Ejecutar en el data lake y en cada réplica. PostgreSQL >= 12.",
-        "-- Histórico append-only; metadata en: version, created_at, row_num, content_hash, raw_data.",
+        "-- Histórico por registro: PK = id del registro + version; vigente = ended_at IS NULL.",
+        "-- Metadata en: version, created_at, ended_at, content_hash, raw_data.",
         "-- =====================================================================",
     ]
     if esquema and esquema != "public":  # public es compartido: no se crea ni se comenta
@@ -246,11 +256,12 @@ def ddl(paquetes: list[Paquete], esquema: str | None = None) -> str:
             salida += ["", f"-- Paquete {p.codigo} {p.nombre}: sin tabla. {p.descripcion}"]
             continue
         t = nombre_tabla(p, esquema)
-        defs = [f"    {c.nombre:<40} {SQL_TIPO[c.tipo]}" + (" NOT NULL" if c.nombre in columnas_clave(p) else "")
+        defs = [f"    {c.nombre:<40} {SQL_TIPO[c.tipo]}" + (" NOT NULL" if c.nombre in p.llave else "")
                 for c in p.columnas]
         defs += [f"    {n:<40} {tipo}" for n, tipo, _ in METADATA]
-        pk = ", ".join(columnas_clave(p) + ["version", "row_num"])
+        pk = ", ".join(p.llave + ["version"])
         defs.append(f"    CONSTRAINT pk_{p.tabla} PRIMARY KEY ({pk})")
+        defs.append(f"    CONSTRAINT ck_{p.tabla}_vigencia CHECK (version >= 1 AND ended_at >= created_at)")
         salida += [
             "",
             "-- ---------------------------------------------------------------------",
@@ -258,6 +269,8 @@ def ddl(paquetes: list[Paquete], esquema: str | None = None) -> str:
             f"CREATE TABLE IF NOT EXISTS {t} (",
             ",\n".join(defs),
             ");",
+            "-- un solo vigente por id de la fuente",
+            f"CREATE UNIQUE INDEX IF NOT EXISTS uq_{p.tabla}_vigente ON {t} ({p.id_natural}) WHERE ended_at IS NULL;",
             f"COMMENT ON TABLE {t} IS {_lit(p.descripcion)};",
         ]
         for c in p.columnas:

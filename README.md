@@ -2,11 +2,13 @@
 
 Datos de la **Evaluación Inicial de Necesidades (EVIN)** que se levanta tras un evento adverso. La información pertenece a la **Secretaría Nacional de Gestión de Riesgos (SNGR)**, de ahí el prefijo `sngr` de las tablas, y se obtiene del **interoperador v2 de DINARDAP**.
 
-El comando `consumo` consulta los paquetes y los guarda en un **data lake** PostgreSQL: una tabla de información por paquete (`sngrNN_<entidad>`), histórico **append-only** y cascada entre paquetes. Después copia el contenido a N **réplicas** idénticas.
+El comando `consumo` consulta los paquetes y los guarda en un **data lake** PostgreSQL: una tabla de información por paquete (`sngrNN_<entidad>`), histórico **por registro** (nada se borra; vigente = `ended_at IS NULL`) y cascada entre paquetes. Después copia el contenido a N **réplicas**, cada una completa (todo el histórico) o vigente (solo lo más actualizado, para análisis).
 
 | Documento | Para qué |
 |---|---|
 | [`docs/GUIA_COMANDOS.md`](docs/GUIA_COMANDOS.md) | **Guía básica: cómo correr los comandos principales** |
+| `docs/diccionario_datos.html`, `docs/modelo_explicado.html` | Páginas públicas para quien consulta los datos: **solo lo vigente** |
+| `docs/modelo_tecnico.html` | Modelo con el histórico por registro, para el equipo técnico (no se publica) |
 | [`docs/DATOS.md`](docs/DATOS.md) | Qué son los datos, llaves, semántica y calidad de la fuente |
 | [`docs/DICCIONARIO_DATOS.md`](docs/DICCIONARIO_DATOS.md) | Cada columna con tipo, origen y descripción (generado) |
 | [`docs/REGLAS_CONSUMO.md`](docs/REGLAS_CONSUMO.md) | Cómo funciona el servicio DINARDAP |
@@ -33,6 +35,7 @@ El DBA ejecuta `sql/001_tablas_sngr.sql` en el data lake y en cada réplica.
 | `DATALAKE_DSN` | Conexión al data lake, la única base donde escribe el proceso |
 | `REPLICAS` | Nombres de las réplicas, separados por coma (puede quedar vacío) |
 | `REPLICA_<NOMBRE>` | Conexión de cada réplica (ej. `REPLICAS=srv02` → `REPLICA_SRV02=postgresql://...`) |
+| `REPLICA_<NOMBRE>_TIPO` | `completa` (todo el histórico; por defecto) o `vigente` (solo lo más actualizado, una fila por registro) |
 | `RITMO_*` | Protecciones anti-bloqueo (ver abajo) |
 | `OMITIR_FALLIDOS_EJECUCIONES`, `OMITIR_FALLIDOS_DIAS` | Cuándo omitir consultas que fallan siempre (ver abajo; por defecto 2 y 7) |
 
@@ -48,9 +51,9 @@ consumo explorar 8145 --desde 2026-01-01 --hasta 2026-01-31   # SIN BD: busca c�
 consumo consultar 8145 2023-1803            # evento (8145) → núcleos (8144) → miembros de cada núcleo (8143) → réplicas
 consumo consultar 8145 2023-1803 --sin-replica --limite-cascada 20
 consumo lote codigos.txt                     # muchos eventos (uno por línea) en un solo proceso; relanzar retoma
-consumo estado                              # filas, claves y versiones por tabla
+consumo estado                              # filas, vigentes y claves por tabla
 consumo replicar [--destino srv02]          # sincronizar réplicas (también repara huecos)
-consumo verificar                           # ¿réplicas idénticas al data lake?
+consumo verificar                           # ¿cada réplica tiene lo que le toca del data lake?
 consumo ddl | consumo diccionario [--html]  # imprimir DDL / diccionario
 ```
 
@@ -60,9 +63,12 @@ Código de salida: `0` OK · `1` con errores parciales · `2` no se pudo ejecuta
 
 | Situación | Data lake | Consola y `logs/` |
 |---|---|---|
-| Datos distintos a la última versión | inserta todas las filas con `version` + 1 (la anterior se conserva) | ✔ diferencia +/−/= filas |
+| Registro nuevo | lo inserta con `version` 1 | ✔ nuevos |
+| Registro que cambió | la versión vigente termina (`ended_at`) y se inserta la siguiente | ✔ modificados |
+| Registro que ya no viene | termina (`ended_at`), y con un núcleo terminan sus miembros. Si llegan menos núcleos que `total_nucleos` de la cabecera, no se termina ninguno | ✔ ya no vienen |
+| Id vacío, repetido con datos distintos, o vigente en otro evento/núcleo | nada de esa respuesta | ✖ error `DATOS` |
 | Mismos datos (aunque en otro orden) | nada | ✔ SIN CAMBIOS |
-| Error (fault, red, credenciales, formato) | nada | ✖ qué pasó + qué hacer; XML en `logs/errores/` |
+| Sin filas, o error (fault, red, credenciales, formato) | nada: lo vigente sigue vigente | ✖ qué pasó + qué hacer; XML en `logs/errores/` |
 
 ## Ritmo seguro (para no bloquear DINARDAP)
 
@@ -88,7 +94,7 @@ Toda la metadata de proceso queda en `logs/procesos_AAAAMM.jsonl` (una línea JS
 
 1. Editar `paquetes.toml` (columnas, tipos, comentarios, cascada).
 2. `python scripts/generar_docs.py` (regenera DDL y diccionario).
-3. Aplicar el SQL. `CREATE TABLE IF NOT EXISTS` no modifica tablas existentes: un cambio de columnas necesita su `ALTER`.
+3. Aplicar el SQL. `CREATE TABLE IF NOT EXISTS` no modifica tablas existentes: un cambio de columnas necesita su `ALTER`. Una base con la estructura anterior (`row_num`) se pasa con `sql/002_version_por_registro.sql`.
 
 ## Pruebas
 

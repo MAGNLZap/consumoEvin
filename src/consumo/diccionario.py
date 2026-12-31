@@ -1,9 +1,13 @@
-"""Diccionario de datos generado desde paquetes.toml (Markdown para el repo y HTML con diagrama).
+"""Diccionario de datos generado desde paquetes.toml.
+
+Dos lectores: el Markdown es técnico y describe el histórico (data lake, réplicas completas); el HTML es para quien
+consulta los datos y describe solo lo vigente (réplica vigente: una fila por registro, sin versiones).
 
 catalogos.toml agrega catálogos explicativos de la fuente: solo documentación, no toca tablas ni el proceso."""
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass
 from datetime import date
@@ -32,21 +36,19 @@ CONTEXTO_MD = CONTEXTO.replace("Evaluación Inicial de Necesidades (EVIN)", "**E
     "prefijo sngr", "prefijo `sngr`")
 
 
-# Cómo se enlazan las tablas: va igual en el Markdown y en el HTML. El SQL lo ejecuta un test.
-ENLACE_SQL = """-- Un evento con sus núcleos y personas, tomando la versión vigente de cada tabla
-WITH ev AS (SELECT * FROM sngr03_evento e
-            WHERE version = (SELECT max(version) FROM sngr03_evento WHERE codigo_evento = e.codigo_evento)),
-     nu AS (SELECT * FROM sngr01_nucleo_familiar n
-            WHERE version = (SELECT max(version) FROM sngr01_nucleo_familiar WHERE codigo_evento = n.codigo_evento)),
-     mi AS (SELECT * FROM sngr02_miembro_familiar m
-            WHERE version = (SELECT max(version) FROM sngr02_miembro_familiar WHERE nucleo_familiar_id = m.nucleo_familiar_id))
+# Cómo se enlazan las tablas. Los dos SQL los ejecuta un test.
+ENLACE_SQL = """-- Un evento con sus núcleos y personas vigentes
 SELECT ev.codigo_evento, ev.tipo_evento, ev.total_nucleos,
        count(DISTINCT nu.nucleo_familiar_id) AS nucleos_cargados,
        count(mi.miembro_familiar_id)         AS personas_cargadas
-FROM ev
-JOIN nu      ON nu.codigo_evento = ev.codigo_evento
-LEFT JOIN mi ON mi.nucleo_familiar_id = nu.nucleo_familiar_id
+FROM sngr03_evento ev
+JOIN sngr01_nucleo_familiar nu       ON nu.codigo_evento = ev.codigo_evento AND nu.ended_at IS NULL
+LEFT JOIN sngr02_miembro_familiar mi ON mi.nucleo_familiar_id = nu.nucleo_familiar_id AND mi.ended_at IS NULL
+WHERE ev.ended_at IS NULL
 GROUP BY 1, 2, 3"""
+
+# en una réplica vigente todas las filas son vigentes: sobran los filtros
+ENLACE_SQL_VIGENTE = re.sub(r"( AND|\nWHERE) \w+\.ended_at IS NULL", "", ENLACE_SQL).replace(" vigentes\n", "\n")
 
 ENLACES = [  # (desde, hacia, columna, cardinalidad, explicación)
     ("sngr03_evento", "sngr01_nucleo_familiar", "codigo_evento", "1 → N",
@@ -55,15 +57,37 @@ ENLACES = [  # (desde, hacia, columna, cardinalidad, explicación)
      "Un núcleo tiene muchas personas. El 8143 se consulta con cada nucleo_familiar_id que devuelve el 8144."),
 ]
 ENLACE_NOTAS = [
-    ("Versión vigente", "Cada tabla se versiona por su propia clave (evento: codigo_evento; núcleos: codigo_evento; "
-     "miembros: nucleo_familiar_id). Para unir, tomar la versión mayor de cada una, como en el SQL."),
-    ("Control de completitud", "sngr03_evento.total_nucleos debe ser igual a los núcleos de sngr01 en su versión "
-     "vigente. Si los miembros cargados son menos, faltan núcleos cuyo 8143 falló (ver logs)."),
+    ("Datos vigentes", "Cada registro (evento, núcleo o persona) lleva sus propias versiones. Para ver lo actual, "
+     "filtrar ended_at IS NULL en cada tabla, como en el SQL. No usar max(version)."),
+    ("Cómo estaba en una fecha", "Filtrar created_at <= fecha AND (ended_at IS NULL OR ended_at > fecha) en cada tabla. "
+     "Las fechas son las de nuestras cargas, no las del sistema de la SNGR."),
+    ("Control de completitud", "sngr03_evento.total_nucleos debe ser igual a los núcleos vigentes de "
+     "sngr01. Si los miembros cargados son menos, faltan núcleos cuyo 8143 falló (ver logs)."),
     ("Ubicación", "La provincia, cantón y parroquia del evento son de referencia (zona del evento). "
      "Para analizar la afectación usar la ubicación de cada núcleo."),
     ("Fecha", "fecha_ocurrencia llega como medianoche UTC: para la fecha del evento usar "
      "(fecha_ocurrencia AT TIME ZONE 'UTC')::date; en hora de Ecuador se ve como el día anterior."),
 ]
+ENLACE_NOTAS_VIGENTE = [
+    ("Una fila por registro", "Hay una sola fila por cada id de evento, núcleo o persona, con su información más actualizada."),
+    ("Control de completitud", "sngr03_evento.total_nucleos debe ser igual a los núcleos de sngr01 del mismo evento. "
+     "Hay núcleos sin personas porque la fuente no las entrega: usar LEFT JOIN para no perderlos."),
+    *ENLACE_NOTAS[3:],
+]
+
+# Metadata vista por quien consulta: las columnas existen en la tabla, pero solo created_at sirve para analizar.
+METADATA_VIGENTE = [
+    ("created_at", "timestamptz", "Desde cuándo está así el registro en nuestra base: fecha de su primera carga o de su último cambio."),
+    ("raw_data", "jsonb", "Registro tal como llegó de la fuente. Sirve para ver un valor original que no se pudo convertir."),
+    ("version", "integer", "Uso interno del proceso. No hace falta para analizar."),
+    ("ended_at", "timestamptz", "Uso interno del proceso. Aquí siempre está vacía."),
+    ("content_hash", "char(64)", "Uso interno del proceso. No hace falta para analizar."),
+]
+
+
+def _vigente(texto: str) -> str:
+    """Texto de paquetes.toml (que describe el histórico) para la vista vigente."""
+    return texto.split(" Histórico por registro:")[0].replace("las filas vigentes (ended_at IS NULL) de", "las filas de")
 
 
 def _enlace_md() -> list[str]:
@@ -81,15 +105,14 @@ def _enlace_html() -> str:
     filas = "".join(f"<tr><td><code class=col>{e(a)}</code></td><td><code class=col>{e(b)}</code></td>"
                     f"<td><code>{e(col)}</code></td><td><span class=ty>{e(card)}</span></td><td>{e(txt)}</td></tr>"
                     for a, b, col, card, txt in ENLACES)
-    notas = "".join(f"<div><dt>{e(t)}</dt><dd>{e(txt)}</dd></div>" for t, txt in ENLACE_NOTAS)
+    notas = "".join(f"<div><dt>{e(t)}</dt><dd>{e(txt)}</dd></div>" for t, txt in ENLACE_NOTAS_VIGENTE)
     return (f'<section class="band" id="enlace"><div class="in"><span class="eye">Relaciones</span>'
             f'<h2>Cómo se enlazan las tablas</h2>'
-            f'<p class="lead">Evento → núcleos → personas. Las uniones son por valor: no hay llaves foráneas físicas '
-            f'porque cada tabla guarda varias versiones de los mismos ids.</p>'
+            f'<p class="lead">Evento → núcleos → personas. Las tablas se unen por estas columnas.</p>'
             f'<div class="scroll"><table class="stack"><thead><tr><th>Desde</th><th>Hacia</th><th>Columna</th>'
             f'<th>Cardinalidad</th><th>Qué significa</th></tr></thead><tbody>{filas}</tbody></table></div>'
             f'<dl class="ficha notas">{notas}</dl>'
-            f'<p class="lead">Consulta de ejemplo (copiar y pegar):</p><pre class="sql"><code>{e(ENLACE_SQL)};</code></pre>'
+            f'<p class="lead">Consulta de ejemplo (copiar y pegar):</p><pre class="sql"><code>{e(ENLACE_SQL_VIGENTE)};</code></pre>'
             f'</div></section>')
 
 
@@ -195,7 +218,7 @@ def markdown(paquetes: list[Paquete], catalogos: list[Catalogo] = ()) -> str:
         "|---|---|---|---|",
     ]
     for p in tablas:
-        pk = ", ".join(columnas_clave(p) + ["version", "row_num"])
+        pk = ", ".join(p.llave + ["version"])
         out.append(f"| `{nombre_tabla(p)}` | {p.codigo} {p.nombre} | {', '.join(columnas_clave(p))} | {pk} |")
     for p in paquetes:
         if not p.tabla:
@@ -204,7 +227,7 @@ def markdown(paquetes: list[Paquete], catalogos: list[Catalogo] = ()) -> str:
         out += ["", f"## `{nombre_tabla(p)}`", "", p.descripcion, "",
                 "| # | Columna | Tipo | Origen | Descripción |", "|---|---|---|---|---|"]
         for i, c in enumerate(p.columnas, 1):
-            clave = " (PK)" if c.nombre in columnas_clave(p) else ""
+            clave = " (PK)" if c.nombre in p.llave else ""
             cat = " Ver catálogo de la fuente abajo." if (p.codigo, c.nombre) in con_cat else ""
             out.append(f"| {i} | `{c.nombre}`{clave} | {SQL_TIPO[c.tipo]} | {_origen(c, p)} | {c.comentario}{cat} |")
     out += _enlace_md()
@@ -229,28 +252,28 @@ def html(paquetes: list[Paquete], catalogos: list[Catalogo] = ()) -> str:
         claves = columnas_clave(p)
         filas = "".join(
             f"<tr><td class=n>{i}</td><td><code class=col>{e(c.nombre)}</code>"
-            f"{'<span class=\"chip k\">clave</span>' if c.nombre in claves else ''}"
+            f"{'<span class=\"chip k\">clave</span>' if c.nombre in p.llave else ''}"
             f"{'<span class=\"chip pd\">dato personal</span>' if _personal(c) else ''}"
             f"{f'<a class=\"chip cg\" href=\"#{anclas[(p.codigo, c.nombre)]}\">catálogo</a>' if (p.codigo, c.nombre) in anclas else ''}</td>"
             f"<td><span class=ty>{SQL_TIPO[c.tipo]}</span></td><td><code class=src>{e(_origen(c, p).replace('`', ''))}</code></td>"
-            f"<td>{e(c.comentario.replace('DATO PERSONAL. ', ''))}</td></tr>"
+            f"<td>{e(_vigente(c.comentario.replace('DATO PERSONAL. ', '')))}</td></tr>"
             for i, c in enumerate(p.columnas, 1))
         pd = sum(_personal(c) for c in p.columnas)
         return (
             f'<section class="band tabla" id="{e(p.tabla)}"><div class="in">'
             f'<p class="eye">Paquete {p.codigo} · {e(p.nombre)}</p><h2><code>{e(nombre_tabla(p))}</code></h2>'
             f'<dl class="ficha"><div><dt>Clave de consulta</dt><dd><code>{e(", ".join(claves))}</code></dd></div>'
-            f'<div><dt>Llave primaria</dt><dd><code>{e(" + ".join(claves + ["version", "row_num"]))}</code></dd></div>'
-            f'<div><dt>Columnas</dt><dd>{len(p.columnas)} de información + {len(METADATA)} de metadata</dd></div>'
+            f'<div><dt>Identifica cada fila</dt><dd><code>{e(" + ".join(p.llave))}</code></dd></div>'
+            f'<div><dt>Columnas</dt><dd>{len(p.columnas)} de información + {len(METADATA)} del proceso</dd></div>'
             f'<div><dt>Datos personales</dt><dd>{pd} columnas</dd></div></dl>'
-            f'<p class="lead">{e(p.descripcion)}</p>'
+            f'<p class="lead">{e(_vigente(p.descripcion))}</p>'
             f'<div class="busca"><input class="f" type="search" id="f-{e(p.tabla)}" placeholder="Filtrar por nombre, tipo o descripción" '
             f'aria-label="Filtrar columnas de {e(p.tabla)}"><span class="cnt" aria-live="polite"></span></div>'
             f'<div class="scroll"><table class="stack"><thead><tr><th>#</th><th>Columna</th><th>Tipo</th>'
             f'<th>Campo DINARDAP</th><th>Descripción</th></tr></thead><tbody>{filas}</tbody></table></div></div></section>')
 
-    meta = "".join(f"<tr><td><code class=col>{n}</code></td><td><span class=ty>{t.replace(' NOT NULL', '')}</span></td><td>{e(d)}</td></tr>"
-                   for n, t, d in METADATA)
+    meta = "".join(f"<tr><td><code class=col>{n}</code></td><td><span class=ty>{t}</span></td><td>{e(d)}</td></tr>"
+                   for n, t, d in METADATA_VIGENTE)
     tarjetas = "".join(
         f'<a class="card" href="#{e(p.tabla)}"><span class="eye">Paquete {p.codigo}</span><code>{e(nombre_tabla(p))}</code>'
         f'<span>Clave <code>{e(", ".join(columnas_clave(p)))}</code></span><b>{len(p.columnas)}</b><span>columnas de información</span></a>'
@@ -275,57 +298,55 @@ DIAGRAMA = Template("""
 <svg class="er" viewBox="0 0 980 560" role="img" aria-label="Diagrama: sngr03_evento se relaciona uno a muchos con sngr01_nucleo_familiar por codigo_evento, y sngr01_nucleo_familiar uno a muchos con sngr02_miembro_familiar por nucleo_familiar_id">
  <g class="c"><rect width="400" height="316" rx="16"/><line x1="0" x2="400" y1="70" y2="70"/><line x1="24" x2="376" y1="252" y2="252"/></g>
  <text x="24" y="36" class="tn">sngr01_nucleo_familiar</text><text x="24" y="56" class="ts">paquete 8144 · 1 fila = 1 núcleo familiar</text>
- <rect x="24" y="85" width="26" height="16" rx="4" class="pk"/><text x="37" y="97" class="pkt">PK</text>
+ <rect x="24" y="85" width="26" height="16" rx="4" class="pk"/><text x="37" y="97" class="pkt">ID</text>
  <text x="60" y="98" class="b rl">codigo_evento</text><text x="376" y="98" class="ty">text</text>
- <circle cx="37" cy="121" r="5" class="dot"/><text x="60" y="126" class="b rl">nucleo_familiar_id</text><text x="376" y="126" class="ty">bigint</text>
+ <rect x="24" y="113" width="26" height="16" rx="4" class="pk"/><text x="37" y="125" class="pkt">ID</text><text x="60" y="126" class="b rl">nucleo_familiar_id</text><text x="376" y="126" class="ty">bigint</text>
  <text x="60" y="154">edificacion_id</text><text x="376" y="154" class="ty">bigint</text>
  <text x="60" y="182">provincia · canton · parroquia</text>
  <text x="60" y="210">jefe_familia_* · informante_*</text>
  <text x="60" y="238" class="ts">$n1 columnas de información</text>
- <rect x="24" y="265" width="26" height="16" rx="4" class="pk"/><text x="37" y="277" class="pkt">PK</text>
- <text x="60" y="278" class="b">version · row_num</text><text x="376" y="278" class="ty">integer</text>
- <text x="60" y="300" class="ts">created_at · content_hash · raw_data</text>
+ <text x="60" y="278" >created_at</text><text x="376" y="278" class="ty">timestamptz</text>
+ <text x="60" y="300" class="ts">y otras 4 columnas del proceso</text>
 
  <g class="c" transform="translate(580 0)"><rect width="400" height="316" rx="16"/><line x1="0" x2="400" y1="70" y2="70"/><line x1="24" x2="376" y1="252" y2="252"/></g>
  <text x="604" y="36" class="tn">sngr02_miembro_familiar</text><text x="604" y="56" class="ts">paquete 8143 · 1 fila = 1 persona</text>
- <rect x="604" y="85" width="26" height="16" rx="4" class="pk"/><text x="617" y="97" class="pkt">PK</text>
+ <rect x="604" y="85" width="26" height="16" rx="4" class="pk"/><text x="617" y="97" class="pkt">ID</text>
  <text x="640" y="98" class="b rl">nucleo_familiar_id</text><text x="956" y="98" class="ty">bigint</text>
- <text x="640" y="126">miembro_familiar_id</text><text x="956" y="126" class="ty">bigint</text>
+ <rect x="604" y="113" width="26" height="16" rx="4" class="pk"/><text x="617" y="125" class="pkt">ID</text>
+ <text x="640" y="126" class="b">miembro_familiar_id</text><text x="956" y="126" class="ty">bigint</text>
  <text x="640" y="154">cedula · nombres · apellidos</text>
  <text x="640" y="182">edad · sexo_id · sexo</text>
  <text x="640" y="210">parentesco · herido · fallecido</text>
  <text x="640" y="238" class="ts">$n2 columnas de información</text>
- <rect x="604" y="265" width="26" height="16" rx="4" class="pk"/><text x="617" y="277" class="pkt">PK</text>
- <text x="640" y="278" class="b">version · row_num</text><text x="956" y="278" class="ty">integer</text>
- <text x="640" y="300" class="ts">created_at · content_hash · raw_data</text>
+ <text x="640" y="278" >created_at</text><text x="956" y="278" class="ty">timestamptz</text>
+ <text x="640" y="300" class="ts">y otras 4 columnas del proceso</text>
 
  <path d="M400 121 H490 V93 H580" class="ln"/><circle cx="400" cy="121" r="5" class="dot"/><circle cx="580" cy="93" r="5" class="dot"/>
  <text x="412" y="111" class="card">1</text><text x="560" y="84" class="card">N</text>
  <text x="490" y="158" text-anchor="middle" class="cap">un núcleo,</text>
  <text x="490" y="176" text-anchor="middle" class="cap">N personas</text>
- <text x="490" y="202" text-anchor="middle" class="cap2">relación por valor,</text>
- <text x="490" y="218" text-anchor="middle" class="cap2">sin llave foránea</text>
+ <text x="490" y="202" text-anchor="middle" class="cap2">por nucleo_familiar_id</text>
 
  <g class="c" transform="translate(0 392)"><rect width="400" height="160" rx="16"/><line x1="0" x2="400" y1="62" y2="62"/></g>
  <text x="24" y="424" class="tn">sngr03_evento</text><text x="24" y="444" class="ts">paquete 8145 · 1 fila = 1 evento</text>
- <rect x="24" y="469" width="26" height="16" rx="4" class="pk"/><text x="37" y="481" class="pkt">PK</text>
+ <rect x="24" y="469" width="26" height="16" rx="4" class="pk"/><text x="37" y="481" class="pkt">ID</text>
  <text x="60" y="482" class="b rl">codigo_evento</text><text x="376" y="482" class="ty">text</text>
  <text x="60" y="510">tipo · estado · fecha_ocurrencia · total_nucleos</text>
- <text x="60" y="536" class="ts">$n3 columnas de información · version · row_num · metadata</text>
+ <text x="60" y="536" class="ts">$n3 columnas de información</text>
 
  <path d="M200 392 V316" class="ln"/><circle cx="200" cy="392" r="5" class="dot"/><circle cx="200" cy="316" r="5" class="dot"/>
  <text x="212" y="384" class="card">1</text><text x="212" y="334" class="card">N</text>
  <text x="440" y="440" class="cap">un evento, N núcleos</text>
  <text x="440" y="462" class="cap2">por codigo_evento (parámetro de 8144 y 8145).</text>
  <text x="440" y="490" class="cap">control de completitud</text>
- <text x="440" y="512" class="cap2">total_nucleos del evento = núcleos de sngr01</text>
- <text x="440" y="530" class="cap2">en la versión vigente.</text>
+ <text x="440" y="512" class="cap2">total_nucleos del evento = núcleos</text>
+ <text x="440" y="530" class="cap2">de ese evento en sngr01.</text>
 </svg>""")
 
 PLANTILLA = Template("""<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Diccionario de datos EVIN</title>
-<meta name="claude:search" content="Diccionario de datos de la Evaluación Inicial de Necesidades (EVIN) de la Secretaría Nacional de Gestión de Riesgos en PostgreSQL: diagrama de las tablas de evento, núcleos familiares y miembros familiares con sus llaves y relaciones, y cada columna con tipo, campo de origen y descripción, con filtro por tabla. Diseño índigo noche con acentos amarillos. Similar a un catálogo de datos o una referencia de esquema.">
+<meta name="claude:search" content="Diccionario de datos EVIN: qué guarda cada tabla y qué significa cada columna de sngr01_nucleo_familiar, sngr02_miembro_familiar y sngr03_evento. Muestra el diagrama de relaciones, qué identifica cada fila, tipos, campo de origen en DINARDAP, catálogos de la fuente y SQL de enlace. Una fila por registro, lo más actualizado. Página en índigo oscuro y amarillo.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -414,22 +435,22 @@ footer p{margin:0}
 <span class="eye">Diccionario de datos · Evaluación Inicial de Necesidades (EVIN)</span>
 <h1>Qué guarda cada tabla y qué significa cada columna</h1>
 <p>$contexto</p>
-<p class="meta">Generado desde <code>paquetes.toml</code> el $hoy. Los mismos textos están en la base como <code>COMMENT ON</code>.</p>
-<div class="figs"><div><b>$n_tablas</b><span>tablas de información</span></div><div><b>$n_info</b><span>columnas de información</span></div><div class="s"><b>$n_pd</b><span>columnas con datos personales</span></div><div><b>$n_meta</b><span>columnas de metadata en cada tabla</span></div></div>
+<p class="meta">Cada tabla tiene una fila por registro, con su información más actualizada. Documento del $hoy.</p>
+<div class="figs"><div><b>$n_tablas</b><span>tablas de información</span></div><div><b>$n_info</b><span>columnas de información</span></div><div class="s"><b>$n_pd</b><span>columnas con datos personales</span></div><div><b>$n_meta</b><span>columnas del proceso en cada tabla</span></div></div>
 <div class="diag">$diagrama</div>
-<p class="nota">PK = llave primaria. Las tablas se relacionan por valor, no con una llave foránea física, porque cada una guarda varias versiones de los mismos ids.</p>
+<p class="nota">ID = columnas que identifican cada fila.</p>
 </div></header>
 <section class="band"><div class="in">
 <span class="eye">Tablas</span><h2>Una tabla por paquete DINARDAP</h2>
-<p class="lead">Cada consulta con contenido nuevo agrega una versión completa; la vigente es la de mayor <code>version</code> para su clave.</p>
+<p class="lead">Una fila por evento, por núcleo familiar y por persona: siempre lo más actualizado que entregó la fuente.</p>
 <div class="cards">$tarjetas</div>
-<nav class="links scroll" aria-label="Secciones"><a href="#enlace">Cómo se enlazan</a>$nav<a href="#metadata">Columnas de metadata</a></nav>
+<nav class="links scroll" aria-label="Secciones"><a href="#enlace">Cómo se enlazan</a>$nav<a href="#metadata">Columnas del proceso</a></nav>
 </div></section>
 $enlace
 $tablas
 <section class="band mt" id="metadata"><div class="in">
-<span class="eye">Metadata del proceso</span><h2>Cinco columnas al final de todas las tablas</h2>
-<p class="lead">Las agrega el proceso, no DINARDAP. Llave primaria de cada tabla: clave de consulta + <code>version</code> + <code>row_num</code>.</p>
+<span class="eye">Columnas del proceso</span><h2>Cinco columnas al final de todas las tablas</h2>
+<p class="lead">Las agrega el proceso de carga, no vienen de la fuente. Para analizar solo interesa <code>created_at</code>.</p>
 <div class="scroll"><table class="stack"><thead><tr><th>Columna</th><th>Tipo</th><th>Descripción</th></tr></thead><tbody>$meta</tbody></table></div>
 </div></section>
 <footer class="band"><div class="in"><p>Valores guardados tal como llegan de la fuente: solo el vacío pasa a NULL y lo que no convierte al tipo queda NULL con el original en <code>raw_data</code>. Columnas marcadas como dato personal: aplica la LOPDP.</p></div></footer>

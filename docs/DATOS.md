@@ -27,16 +27,19 @@ La cascada completa de un evento = 1 consulta a 8145 + 1 a 8144 + 1 por núcleo 
 
 ## 2. Llaves y granularidad
 
-| Tabla | Clave de consulta (versiona) | Id natural de la fila | Observado |
+| Tabla | Clave de consulta | Id del registro (versiona) | Observado |
 |---|---|---|---|
 | sngr01_nucleo_familiar | `codigo_evento` | `nucleo_familiar_id` | único dentro del evento |
 | sngr02_miembro_familiar | `nucleo_familiar_id` | `miembro_familiar_id` | único dentro del núcleo; el `nucleoFamiliarId` devuelto siempre coincide con el consultado |
 | sngr03_evento | `codigo_evento` | `codigo_evento` (y `evento_id` interno de la fuente) | 1 fila por evento; `codigo_evento_fuente` = `codigo_evento` |
 
 - `edificacion_id` agrupa núcleos: 1 066 edificaciones distintas para 1 089 núcleos.
-- Relación evento → núcleos: por valor (`codigo_evento`). Núcleo → miembros: por valor (`nucleo_familiar_id`). Sin FK física porque todas las tablas guardan varias versiones.
-- **Control de completitud**: `sngr03_evento.total_nucleos` debe ser igual al número de filas de `sngr01_nucleo_familiar` del mismo evento en su versión vigente. En 2023-1803: **1 089 = 1 089** ✔.
-- **Versión vigente** = mayor `version` para la clave. Para análisis, filtrar siempre por la vigente (ver SQL en la página explicativa) o comparar versiones a propósito.
+- Relación evento → núcleos: por valor (`codigo_evento`). Núcleo → miembros: por valor (`nucleo_familiar_id`). Sin FK física porque todas las tablas guardan varias versiones y hay eventos con núcleos cuya cabecera la fuente no entrega; la relación la cuida el proceso.
+- **Control de completitud**: `sngr03_evento.total_nucleos` debe ser igual al número de filas vigentes de `sngr01_nucleo_familiar` del mismo evento. En 2023-1803: **1 089 = 1 089** ✔.
+- **Llave primaria** = clave de consulta + id del registro + `version`. Cada evento, núcleo o persona lleva sus propias versiones: si cambia uno, solo ese agrega fila.
+- **Vigente** = `ended_at IS NULL` (como mucho una fila por id). No usar `max(version)`: un registro que la fuente dejó de enviar conserva su última versión, ya terminada.
+- **Cómo estaba en una fecha** = `created_at <= fecha AND (ended_at IS NULL OR ended_at > fecha)`. Son las fechas de nuestras cargas, no las del sistema de la SNGR.
+- **Qué significa `ended_at`**: con una versión posterior, el registro cambió; sin ella, la fuente dejó de enviarlo.
 
 ## 3. Semántica de la fuente (cómo interpretar)
 
@@ -50,7 +53,7 @@ La cascada completa de un evento = 1 consulta a 8145 + 1 a 8144 + 1 por núcleo 
 - **Ubicación del evento ≠ ubicación de los núcleos**: el 8145 da una ubicación *de referencia* (en 2023-1803: EL ORO / BALAO / BALAO, la zona del sismo), pero **ningún** núcleo está en Balao: 1 045 están en Machala, 39 en El Guabo y 5 en Cuenca. Para análisis territorial de afectación usar la provincia/cantón/parroquia de **cada núcleo**, no la del evento.
 - **`fecha_ocurrencia` llega como medianoche UTC** (`2023-03-18T00:00:00+00:00`): la fuente parece guardar solo la fecha. Se guarda fiel como `timestamptz`, pero **vista en hora de Ecuador (UTC−5) aparece como el día anterior a las 19:00**. Para la fecha del evento usar `(fecha_ocurrencia AT TIME ZONE 'UTC')::date`.
 - En 2023-1803 el 8145 trae vacíos: coordenadas, dirección, lugar cercano, amenazas futuras, recomendaciones, cultura predominante y **todas las estimaciones** (población, familias, edificaciones). Con un solo evento no se sabe si es la norma.
-- La respuesta es **estable**: dos consultas seguidas dieron el mismo `content_hash` y el mismo orden. No hay campos volátiles (fechas de consulta) que generen versiones falsas.
+- La respuesta es **estable** en contenido: dos consultas seguidas dieron los mismos datos. El **orden** de las filas puede variar y no es un cambio: `content_hash` se calcula por registro. No hay campos volátiles (fechas de consulta) que generen versiones falsas.
 
 ## 4. Calidad observada (para reportar o tener en cuenta)
 

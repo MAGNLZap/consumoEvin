@@ -62,10 +62,11 @@ def bd(monkeypatch):
     """Data lake en memoria; registra el hilo de cada escritura."""
     guardado, hilos = [], set()
 
-    def guardar(conn, p, parametros, h, m, inicio):
+    def guardar(conn, p, parametros, m, inicio, hijos=(), padre=None):
         hilos.add(threading.current_thread().name)
         guardado.append((p.codigo, *parametros.values()))
-        return repo.Resultado("NUEVA_VERSION", 1, len(m.filas), None)
+        return repo.Resultado("NUEVA_VERSION", len(m.filas),
+                              {"nuevos": len(m.filas), "modificados": 0, "terminados": 0, "iguales": 0}, primera=True)
 
     monkeypatch.setattr(repo, "guardar", guardar)
     return guardado, hilos

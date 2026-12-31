@@ -1,4 +1,4 @@
-"""La huella de `verificar` no debe depender de la intercalación (collation) de cada servidor."""
+"""La huella de `verificar` no debe depender de la configuración de cada servidor (orden, zona horaria)."""
 
 from consumo import espejo as esp
 from consumo.config import RAIZ, cargar_paquetes
@@ -6,25 +6,31 @@ from consumo.config import RAIZ, cargar_paquetes
 PAQ = cargar_paquetes(RAIZ / "paquetes.toml")
 
 
-class ConexionQueAnota:
-    def __init__(self):
-        self.sql = []
+class Conexion:
+    """Devuelve las mismas cargas en el orden que se le pida, como dos servidores con distinta intercalación."""
+    def __init__(self, cargas):
+        self.cargas, self.sql = cargas, []
+
+    def transaction(self):
+        import contextlib
+        return contextlib.nullcontext()
 
     def execute(self, sql, *a):
         self.sql.append(sql)
+        self.r = [(len(self.cargas),)] if "count(*)" in sql else self.cargas
         return self
 
+    def __iter__(self):
+        return iter(self.r)
+
     def fetchone(self):
-        return (0, 0, "x")
+        return self.r[0]
 
 
-def test_huella_ordena_byte_a_byte_en_todas_las_tablas():
-    conn = ConexionQueAnota()
-    esp.huella(conn, list(PAQ.values()))
-    assert len(conn.sql) == 3
-    for sql in conn.sql:
-        # tanto en el DISTINCT como en el ORDER BY (PostgreSQL exige la misma expresión en los dos)
-        assert sql.count('COLLATE "C"') == 2
-        distinto = sql.split("string_agg(DISTINCT ", 1)[1].split(", ','", 1)[0]
-        orden = sql.split("ORDER BY ", 1)[1].rsplit("), '')", 1)[0]
-        assert distinto == orden
+def test_huella_no_depende_del_orden_del_servidor():
+    cargas = [("2026-18017", "a" * 32), ("2026-18017R", "b" * 32), ("2026 - 1", "c" * 32)]
+    x, y = Conexion(cargas), Conexion(cargas[::-1])
+    assert esp.huella(x, list(PAQ.values())) == esp.huella(y, list(PAQ.values()))
+    assert sum("TimeZone TO 'UTC'" in s for s in x.sql) == 3
+    otra = Conexion([cargas[0], cargas[1], ("2026 - 1", "d" * 32)])
+    assert esp.huella(x, list(PAQ.values())) != esp.huella(otra, list(PAQ.values()))
